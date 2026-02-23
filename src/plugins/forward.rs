@@ -852,6 +852,8 @@ impl ForwardPlugin {
         let request_qtype = request.questions().first().map(|q| q.qtype());
 
         // Wait for first success with response validation
+        let mut last_rejected_response: Option<Message> = None;
+
         for task in tasks {
             if let Ok(Ok(response)) = task.await {
                 // CRITICAL FIX: Validate response answers match request query type
@@ -891,6 +893,7 @@ impl ForwardPlugin {
                     return Ok(response);
                 } else {
                     // Response doesn't match request type - skip and continue
+                    // But save as fallback in case all concurrent responses fail validation
                     debug!(
                         "Skipping concurrent response with mismatched answer type. \
                         Request: {:?}, Response answers: {:?}",
@@ -901,9 +904,26 @@ impl ForwardPlugin {
                             .map(|r| format!("{}:{:?}", r.name(), r.rtype()))
                             .collect::<Vec<_>>()
                     );
+                    last_rejected_response = Some(response);
                     continue;
                 }
             }
+        }
+
+        // All concurrent responses were rejected - fallback to the last response
+        // This prevents complete failure when upstream servers have systemic issues
+        if let Some(response) = last_rejected_response {
+            warn!(
+                "All concurrent responses failed validation, falling back to last response as degraded mode \
+                (Request: {:?}, Response answers: {:?}) - Upstream DNS may have caching/response pooling issues",
+                request_qtype,
+                response
+                    .answers()
+                    .iter()
+                    .map(|r| format!("{}:{:?}", r.name(), r.rtype()))
+                    .collect::<Vec<_>>()
+            );
+            return Ok(response);
         }
 
         Err(crate::Error::Other(
@@ -915,6 +935,8 @@ impl ForwardPlugin {
     async fn execute_sequential(&self, ctx: &mut Context, request: &Message) -> Result<()> {
         let mut attempts = 0;
         let mut last_error = None;
+        let mut last_response: Option<Message> = None;
+        let mut last_response_reason: Option<String> = None;
 
         // Get request qtype for validation (same as concurrent mode)
         let request_qtype = request.questions().first().map(|q| q.qtype());
@@ -938,11 +960,19 @@ impl ForwardPlugin {
 
             match self.forward_query_with_health(request, upstream_idx).await {
                 Ok(response) => {
-                    debug!(
-                        "Received response from upstream {}: {} answers",
-                        self.core.upstreams[upstream_idx].addr,
-                        response.answer_count()
-                    );
+                    // Extract query info for better diagnostics
+                    let (query_domain, answers_summary) =
+                        if let Some(q) = request.questions().first() {
+                            let domain = q.qname().to_string();
+                            let summary: Vec<String> = response
+                                .answers()
+                                .iter()
+                                .map(|r| format!("{}:{:?}", r.name(), r.rtype()))
+                                .collect();
+                            (domain, summary)
+                        } else {
+                            ("unknown".to_string(), vec![])
+                        };
 
                     // CRITICAL FIX: Validate response answers match request query type
                     // Same validation as concurrent mode to ensure consistency
@@ -975,26 +1005,32 @@ impl ForwardPlugin {
 
                     if response_valid {
                         debug!(
-                            "Received valid response from upstream {}: {} answers (validated)",
-                            self.core.upstreams[upstream_idx].addr,
-                            response.answer_count()
+                            upstream = %self.core.upstreams[upstream_idx].addr,
+                            query = %query_domain,
+                            qtype = ?request_qtype,
+                            answers = ?answers_summary,
+                            "Response valid, returning"
                         );
                         ctx.set_response(Some(response));
                         return Ok(());
                     } else {
-                        // Response doesn't match request type - skip this upstream and try next
+                        // Response doesn't match request type - skip this upstream but save it as fallback
+                        // This pattern (A query→AAAA response, AAAA query→A response) indicates
+                        // potential DNS response caching/pooling issue at the upstream server
                         warn!(
-                            "Sequential: Skipping response with mismatched answer type from upstream {}. \
-                            Request: {:?}, Response answers: {:?}",
-                            self.core.upstreams[upstream_idx].addr,
-                            request_qtype,
-                            response
-                                .answers()
-                                .iter()
-                                .map(|r| format!("{}:{:?}", r.name(), r.rtype()))
-                                .collect::<Vec<_>>()
+                            upstream = %self.core.upstreams[upstream_idx].addr,
+                            domain = %query_domain,
+                            requested = ?request_qtype,
+                            got = ?answers_summary,
+                            "Response type mismatch - trying next upstream"
                         );
-                        // Continue to next upstream attempt instead of returning
+                        // Store this as fallback option if all upstreams fail
+                        last_response = Some(response);
+                        last_response_reason = Some(format!(
+                            "All upstreams returned type mismatch for {}: requested {:?}, got response types in last attempt",
+                            query_domain, request_qtype,
+                        ));
+                        // Continue to next upstream attempt
                     }
                 }
                 Err(e) => {
@@ -1053,6 +1089,17 @@ impl ForwardPlugin {
                     }
                 }
             }
+        }
+
+        // Fallback: if all sequential attempts failed validation, use the last response anyway
+        // This prevents complete query failure when upstream servers have systemic issues
+        if let Some(response) = last_response {
+            warn!(
+                reason = ?last_response_reason,
+                "Falling back to mismatched response - Upstream DNS may have caching/response pooling issues (degraded mode)"
+            );
+            ctx.set_response(Some(response));
+            return Ok(());
         }
 
         Err(last_error
