@@ -912,7 +912,7 @@ impl ForwardPlugin {
 
         // All concurrent responses were rejected - fallback to the last response
         // This prevents complete failure when upstream servers have systemic issues
-        if let Some(response) = last_rejected_response {
+        if let Some(mut response) = last_rejected_response {
             warn!(
                 "All concurrent responses failed validation, falling back to last response as degraded mode \
                 (Request: {:?}, Response answers: {:?}) - Upstream DNS may have caching/response pooling issues",
@@ -923,6 +923,14 @@ impl ForwardPlugin {
                     .map(|r| format!("{}:{:?}", r.name(), r.rtype()))
                     .collect::<Vec<_>>()
             );
+
+            // CRITICAL: Set TTL to 1 second to prevent cache pollution
+            // This ensures degraded responses don't persist long-term in cache
+            // and improves chance of getting correct response on next attempt
+            for answer in response.answers_mut() {
+                answer.set_ttl(1);
+            }
+
             return Ok(response);
         }
 
@@ -1093,11 +1101,19 @@ impl ForwardPlugin {
 
         // Fallback: if all sequential attempts failed validation, use the last response anyway
         // This prevents complete query failure when upstream servers have systemic issues
-        if let Some(response) = last_response {
+        if let Some(mut response) = last_response {
             warn!(
                 reason = ?last_response_reason,
                 "Falling back to mismatched response - Upstream DNS may have caching/response pooling issues (degraded mode)"
             );
+
+            // CRITICAL: Set TTL to 1 second to prevent cache pollution
+            // This ensures degraded responses don't persist long-term in cache
+            // and improves chance of getting correct response on next attempt
+            for answer in response.answers_mut() {
+                answer.set_ttl(1);
+            }
+
             ctx.set_response(Some(response));
             return Ok(());
         }
