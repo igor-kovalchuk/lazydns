@@ -1,0 +1,7 @@
+# Build artifacts
+.build/
+packages/
+*.tar
+lazydns
+config-build.yaml
+melange-workspace/

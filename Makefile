@@ -82,6 +82,17 @@ local: build-for
 	docker buildx build --platform $(PLATFORM) -f docker/Dockerfile.local.scratch -t lazywalker/lazydns:local .; \
 	docker save lazywalker/lazydns:local > lazydns.tar
 
+# RouterOS container images (melange + apko)
+.PHONY: routeros-minimal routeros-full routeros-all
+routeros-minimal:
+	bash routeros/build.sh minimal
+
+routeros-full:
+	bash routeros/build.sh full
+
+routeros-all:
+	bash routeros/build.sh all
+
 # Generate man pages from markdown sources using pandoc
 .PHONY: man
 man:

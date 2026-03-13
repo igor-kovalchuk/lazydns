@@ -1,0 +1,15 @@
+# Distroless lazydns image for MikroTik CHR (x86_64)
+#
+# Contains only the statically-linked lazydns binary and its config.
+# No shell, no package manager, no CA bundle (rustls embeds root certs),
+# no libc (musl statically linked), no Alpine system files.
+
+contents:
+  packages:
+    - lazydns
+
+archs:
+  - x86_64
+
+entrypoint:
+  command: /usr/bin/lazydns start -d /etc/lazydns

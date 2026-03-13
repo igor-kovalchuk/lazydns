@@ -1,0 +1,51 @@
+# lazydns configuration for MikroTik RouterOS containers
+#
+# Tuned for constrained environments:
+# - Console-only logging (container stdout → /container/log)
+# - Small cache (512 entries, ~2-5MB RAM)
+# - DoT upstreams for encrypted DNS resolution
+# - Listens on :53 (container has its own network namespace)
+
+log:
+  level: info
+  format: text
+
+plugins:
+  # DNS cache with lazy refresh
+  - tag: cache
+    type: cache
+    args:
+      size: 512
+      enable_lazycache: true
+      lazycache_threshold: 0.05
+
+  # Forward to upstream DNS over TLS
+  - tag: forward
+    type: forward
+    args:
+      concurrent: 2
+      upstreams:
+        - addr: "tls://1.1.1.1:853"
+        - addr: "tls://8.8.8.8:853"
+        - addr: "tls://9.9.9.9:853"
+
+  # Main query processing pipeline
+  - tag: main_sequence
+    type: sequence
+    args:
+      - exec: $cache
+      - exec: $forward
+      - exec: accept
+
+  # DNS listeners
+  - tag: udp_server
+    type: udp_server
+    args:
+      entry: main_sequence
+      listen: ":53"
+
+  - tag: tcp_server
+    type: tcp_server
+    args:
+      entry: main_sequence
+      listen: ":53"
