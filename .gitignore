@@ -35,3 +35,6 @@ config.local.yaml
 *.tar
 
 heaptrack.*
+
+# apko SBOM artifacts
+sbom-*.spdx.json
