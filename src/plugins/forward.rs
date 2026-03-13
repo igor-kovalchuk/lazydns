@@ -92,7 +92,13 @@ impl UpstreamHealth {
         };
         self.avg_response_time_us.store(new_avg, Ordering::Relaxed);
 
-        *self.last_success.lock().unwrap() = Some(Instant::now());
+        match self.last_success.lock() {
+            Ok(mut guard) => *guard = Some(Instant::now()),
+            Err(poisoned) => {
+                tracing::warn!("UpstreamHealth lock poisoned, recovering");
+                *poisoned.into_inner() = Some(Instant::now());
+            }
+        }
     }
 
     /// Record a failed query

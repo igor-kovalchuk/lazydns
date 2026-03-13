@@ -123,6 +123,10 @@ The Cache plugin in lazydns provides DNS response caching with advanced features
     cache_ttl: 1800
 ```
 
+## DNSSEC-Aware Caching
+
+Cache keys include the DNSSEC OK (DO) bit from the query's OPT pseudo-record. This means DNSSEC-enabled queries and plain queries for the same domain are cached separately, preventing DNSSEC responses (with RRSIG records) from being served to non-DNSSEC clients and vice versa. No configuration is needed — this behavior is automatic.
+
 ## Best Practices
 
 ### Memory Usage

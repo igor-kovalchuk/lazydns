@@ -106,11 +106,11 @@ fn convert_from_hickory(hickory_msg: hickory_proto::op::Message) -> Result<Messa
         HickoryRCode::NXDomain => crate::dns::ResponseCode::NXDomain,
         HickoryRCode::NotImp => crate::dns::ResponseCode::NotImp,
         HickoryRCode::Refused => crate::dns::ResponseCode::Refused,
-        HickoryRCode::YXDomain => crate::dns::ResponseCode::ServFail, // Map to ServFail
-        HickoryRCode::YXRRSet => crate::dns::ResponseCode::ServFail,
-        HickoryRCode::NXRRSet => crate::dns::ResponseCode::ServFail,
-        HickoryRCode::NotAuth => crate::dns::ResponseCode::Refused,
-        HickoryRCode::NotZone => crate::dns::ResponseCode::ServFail,
+        HickoryRCode::YXDomain => crate::dns::ResponseCode::YXDomain,
+        HickoryRCode::YXRRSet => crate::dns::ResponseCode::YXRRSet,
+        HickoryRCode::NXRRSet => crate::dns::ResponseCode::NXRRSet,
+        HickoryRCode::NotAuth => crate::dns::ResponseCode::NotAuth,
+        HickoryRCode::NotZone => crate::dns::ResponseCode::NotZone,
         HickoryRCode::BADVERS => crate::dns::ResponseCode::ServFail,
         HickoryRCode::BADSIG => crate::dns::ResponseCode::ServFail,
         HickoryRCode::BADKEY => crate::dns::ResponseCode::ServFail,
@@ -201,7 +201,24 @@ fn convert_hickory_record(record: &hickory_proto::rr::Record) -> Option<Resource
             expire: soa.expire() as u32,
             minimum: soa.minimum(),
         },
-        _ => return None, // Unsupported record type
+        Some(HickoryRData::SRV(srv)) => crate::dns::RData::SRV {
+            priority: srv.priority(),
+            weight: srv.weight(),
+            port: srv.port(),
+            target: srv.target().to_utf8().trim_end_matches('.').to_string(),
+        },
+        Some(HickoryRData::CAA(caa)) => crate::dns::RData::CAA {
+            flags: if caa.issuer_critical() { 128 } else { 0 },
+            tag: caa.tag().as_str().to_string(),
+            value: caa.value().to_string(),
+        },
+        _ => {
+            tracing::trace!(
+                record_type = ?rtype,
+                "Unsupported record type, skipping"
+            );
+            return None;
+        }
     };
 
     Some(ResourceRecord::new(name, rtype, rclass, ttl, rdata))
@@ -361,6 +378,30 @@ fn convert_to_hickory_record(rr: &ResourceRecord) -> Result<Option<hickory_proto
                 *expire as i32,
                 *minimum,
             ))
+        }
+        crate::dns::RData::SRV {
+            priority,
+            weight,
+            port,
+            target,
+        } => {
+            let target_name = Name::from_utf8(target)
+                .map_err(|e| Error::DnsProtocol(format!("Invalid SRV target: {}", e)))?;
+            HickoryRData::SRV(hickory_proto::rr::rdata::SRV::new(
+                *priority, *weight, *port, target_name,
+            ))
+        }
+        crate::dns::RData::CAA { flags, tag, value } => {
+            use hickory_proto::rr::rdata::caa::Property;
+            let issuer_critical = *flags & 128 != 0;
+            let property = Property::from(tag.clone());
+            let caa_value =
+                hickory_proto::rr::rdata::caa::Value::Unknown(value.as_bytes().to_vec());
+            HickoryRData::CAA(hickory_proto::rr::rdata::CAA {
+                issuer_critical,
+                tag: property,
+                value: caa_value,
+            })
         }
         _ => return Ok(None), // Unsupported record type, skip it
     };
@@ -843,8 +884,7 @@ mod tests {
         let wire_data = serialize_message(&message).unwrap();
         let parsed = parse_message(&wire_data).unwrap();
 
-        // YXDomain maps to ServFail when coming back from hickory
-        assert_eq!(parsed.response_code(), crate::dns::ResponseCode::ServFail);
+        assert_eq!(parsed.response_code(), crate::dns::ResponseCode::YXDomain);
     }
 
     #[test]
@@ -857,8 +897,7 @@ mod tests {
         let wire_data = serialize_message(&message).unwrap();
         let parsed = parse_message(&wire_data).unwrap();
 
-        // YXRRSet maps to ServFail when coming back from hickory
-        assert_eq!(parsed.response_code(), crate::dns::ResponseCode::ServFail);
+        assert_eq!(parsed.response_code(), crate::dns::ResponseCode::YXRRSet);
     }
 
     #[test]
@@ -871,8 +910,7 @@ mod tests {
         let wire_data = serialize_message(&message).unwrap();
         let parsed = parse_message(&wire_data).unwrap();
 
-        // NXRRSet maps to ServFail when coming back from hickory
-        assert_eq!(parsed.response_code(), crate::dns::ResponseCode::ServFail);
+        assert_eq!(parsed.response_code(), crate::dns::ResponseCode::NXRRSet);
     }
 
     #[test]
@@ -885,8 +923,7 @@ mod tests {
         let wire_data = serialize_message(&message).unwrap();
         let parsed = parse_message(&wire_data).unwrap();
 
-        // NotAuth maps to Refused when coming back from hickory
-        assert_eq!(parsed.response_code(), crate::dns::ResponseCode::Refused);
+        assert_eq!(parsed.response_code(), crate::dns::ResponseCode::NotAuth);
     }
 
     #[test]
@@ -899,8 +936,7 @@ mod tests {
         let wire_data = serialize_message(&message).unwrap();
         let parsed = parse_message(&wire_data).unwrap();
 
-        // NotZone maps to ServFail when coming back from hickory
-        assert_eq!(parsed.response_code(), crate::dns::ResponseCode::ServFail);
+        assert_eq!(parsed.response_code(), crate::dns::ResponseCode::NotZone);
     }
 
     #[test]

@@ -176,9 +176,9 @@ impl DotServer {
 
             let msg_len = u16::from_be_bytes(len_buf) as usize;
 
-            // Validate message length
-            if msg_len == 0 || msg_len > 65535 {
-                warn!("Invalid DoT message length: {}", msg_len);
+            // Validate message length (DNS header is 12 bytes minimum)
+            if msg_len < 12 {
+                warn!("Invalid DoT message length: {} (minimum 12)", msg_len);
                 break;
             }
 

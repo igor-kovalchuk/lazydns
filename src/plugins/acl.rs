@@ -11,9 +11,6 @@ use ipnet::IpNet;
 use std::net::IpAddr;
 use tracing::{debug, warn};
 
-/// Default localhost IP address for fallback when client IP is missing
-const LOCALHOST_IPV4: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1));
-
 /// ACL action to take when a rule matches
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AclAction {
@@ -142,12 +139,17 @@ impl QueryAclPlugin {
 #[async_trait]
 impl Plugin for QueryAclPlugin {
     async fn execute(&self, ctx: &mut Context) -> Result<()> {
-        // Get client IP from metadata, fall back to localhost constant
+        // Get client IP from metadata; refuse if missing (fail-closed)
         let client_ip: IpAddr = match ctx.get_metadata::<IpAddr>("client_ip") {
             Some(ip) => *ip,
             None => {
-                warn!("No client IP in metadata, using localhost");
-                LOCALHOST_IPV4
+                warn!("ACL: client IP missing from metadata, refusing query");
+                let mut response = crate::dns::Message::new();
+                response.set_id(ctx.request().id());
+                response.set_response(true);
+                response.set_response_code(ResponseCode::Refused);
+                ctx.set_response(Some(response));
+                return Ok(());
             }
         };
 

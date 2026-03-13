@@ -631,31 +631,39 @@ impl CachePlugin {
     /// - Query class
     /// - EDNS0 flags (AD, CD, DO bits) if present
     fn make_key(message: &Message) -> Option<String> {
+        use crate::dns::RecordType;
+
         // Use the first question as the cache key
         message.questions().first().map(|q| {
             // Normalize domain name to lowercase for case-insensitive matching
             let qname_lower = q.qname().to_lowercase();
 
-            // Build key with EDNS0 considerations
-            // Like mosdns, include AD, CD, DO flags in the key for proper caching
+            // Check DO (DNSSEC OK) bit from OPT pseudo-record in additional section.
+            // The OPT record's TTL field encodes extended RCODE and flags per RFC 6891;
+            // bit 15 (0x8000) is the DO bit.
+            let do_bit = message
+                .additional()
+                .iter()
+                .any(|rr| rr.rtype() == RecordType::OPT && (rr.ttl() & 0x8000) != 0);
+
+            // Include DO bit in cache key so DNSSEC and non-DNSSEC queries
+            // are cached separately
             let key = format!(
-                "{}:{}:{}",
+                "{}:{}:{}:{}",
                 qname_lower,
                 q.qtype().to_u16(),
-                q.qclass().to_u16()
+                q.qclass().to_u16(),
+                do_bit as u8
             );
 
             trace!(
-                "Generated cache key: {} | qname={} | qtype={:?} | qclass={:?}",
+                "Generated cache key: {} | qname={} | qtype={:?} | qclass={:?} | do={}",
                 key,
                 qname_lower,
                 q.qtype(),
-                q.qclass()
+                q.qclass(),
+                do_bit
             );
-
-            // TODO: Add EDNS0 flags if message has EDNS0
-            // This would ensure DNSSEC queries are cached separately from non-DNSSEC
-            // Currently, we focus on the main fix: domain name normalization
 
             key
         })
@@ -982,6 +990,10 @@ impl Plugin for CachePlugin {
                         );
                         false
                     } else {
+                        // Guard against zero original_ttl to avoid NaN
+                        if entry.original_ttl == 0 {
+                            false
+                        } else {
                         // Use original_ttl for percentage calculation to properly detect the 5% threshold
                         let ttl_percentage = remaining_ttl as f32 / entry.original_ttl as f32;
                         let threshold = self.lazycache_threshold;
@@ -1008,6 +1020,7 @@ impl Plugin for CachePlugin {
                             true
                         } else {
                             false
+                        }
                         }
                     }
                 } else {
@@ -1572,7 +1585,7 @@ mod tests {
         let key = CachePlugin::make_key(&msg);
 
         assert!(key.is_some());
-        assert_eq!(key.unwrap(), "example.com:1:1");
+        assert_eq!(key.unwrap(), "example.com:1:1:0");
     }
 
     #[test]
@@ -1593,7 +1606,7 @@ mod tests {
         let key_lower_str = key_lower.unwrap();
         let key_upper_str = key_upper.unwrap();
         assert_eq!(key_lower_str, key_upper_str);
-        assert_eq!(key_lower_str, "example.com:1:1");
+        assert_eq!(key_lower_str, "example.com:1:1:0");
     }
 
     #[test]
@@ -1646,7 +1659,7 @@ mod tests {
 
         // Store an entry in the cache via store() so metric is updated
         let response = create_test_response();
-        let key = "example.com:1:1".to_string();
+        let key = "example.com:1:1:0".to_string();
         let entry = CacheEntry::new(response.clone(), 300, 300);
         cache.store(key.clone(), entry);
 
@@ -1674,7 +1687,7 @@ mod tests {
 
         // Store an entry with 0 TTL (immediately expired)
         let response = create_test_response();
-        let key = "example.com:1:1".to_string();
+        let key = "example.com:1:1:0".to_string();
         let entry = CacheEntry::new(response.clone(), 0, 0);
         cache.cache.write().push(key.clone(), entry);
 
@@ -1806,7 +1819,7 @@ plugins:
         let cache_entry = cache
             .cache
             .read()
-            .peek(&"example.com:1:1".to_string())
+            .peek(&"example.com:1:1:0".to_string())
             .expect("entry exists")
             .clone();
         let ttl_percent = cache_entry.remaining_ttl() as f32 / cache_entry.ttl as f32;
@@ -1979,15 +1992,15 @@ plugins:
         a_response.clear_questions();
         a_response.add_question(Question::new("example.com", RecordType::A, RecordClass::IN));
 
-        // Store in cache with key "example.com:1:1" (A query)
+        // Store in cache with key "example.com:1:1:0" (A query)
         let entry = CacheEntry::new(a_response, 300, 300);
         cache
             .cache
             .write()
-            .push("example.com:1:1".to_string(), entry);
+            .push("example.com:1:1:0".to_string(), entry);
 
         // Verify the cached response has A question
-        let cached = cache.cache.write().get("example.com:1:1").cloned();
+        let cached = cache.cache.write().get("example.com:1:1:0").cloned();
         assert!(cached.is_some());
         let cached_resp = cached.unwrap().response;
         assert_eq!(cached_resp.questions()[0].qtype(), RecordType::A);
@@ -2001,7 +2014,7 @@ plugins:
             RecordClass::IN,
         ));
 
-        if let Some(entry) = cache.cache.write().get("example.com:1:1").cloned() {
+        if let Some(entry) = cache.cache.write().get("example.com:1:1:0").cloned() {
             let mut response_arc = Arc::clone(&entry.response);
             let response_ref = Arc::make_mut(&mut response_arc);
 

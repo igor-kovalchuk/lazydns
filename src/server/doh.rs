@@ -43,6 +43,13 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use tracing::{debug, info, trace};
 
+/// Shared state for DoH axum handlers.
+#[derive(Clone)]
+struct DohState {
+    handler: Arc<dyn RequestHandler>,
+    trusted_proxies: Arc<Vec<ipnet::IpNet>>,
+}
+
 /// DNS over HTTPS server
 ///
 /// Implements RFC 8484 DoH protocol over HTTP/2.
@@ -55,6 +62,8 @@ pub struct DohServer {
     handler: Arc<dyn RequestHandler>,
     /// DoH path (default: /dns-query)
     path: String,
+    /// Trusted proxy networks for X-Forwarded-For
+    trusted_proxies: Arc<Vec<ipnet::IpNet>>,
 }
 
 impl DohServer {
@@ -90,6 +99,7 @@ impl DohServer {
             _tls_config: tls_config,
             handler,
             path: "/dns-query".to_string(),
+            trusted_proxies: Arc::new(Vec::new()),
         }
     }
 
@@ -106,12 +116,15 @@ impl DohServer {
     /// Note: This is a simplified implementation using axum-server.
     /// For production use, consider using a full-featured HTTPS server.
     pub async fn run(self) -> Result<()> {
-        let handler = Arc::clone(&self.handler);
+        let state = DohState {
+            handler: Arc::clone(&self.handler),
+            trusted_proxies: Arc::clone(&self.trusted_proxies),
+        };
 
         // Create router with ConnectInfo support for client address tracking
         let app = Router::new()
             .route(&self.path, post(handle_post_query).get(handle_get_query))
-            .with_state(handler)
+            .with_state(state)
             .into_make_service_with_connect_info::<SocketAddr>();
 
         info!(
@@ -188,6 +201,7 @@ impl Server for DohServer {
         if let Some(path) = config.doh_path {
             server = server.with_path(path);
         }
+        server.trusted_proxies = Arc::new(config.trusted_proxies);
         Ok(server)
     }
 
@@ -198,22 +212,27 @@ impl Server for DohServer {
 
 /// Extract client address from DoH HTTP request
 ///
-/// First tries to get the real client IP from X-Forwarded-For header (for proxied requests),
-/// then falls back to the direct connection address from ConnectInfo.
+/// Only trusts the X-Forwarded-For header when the direct connection comes from
+/// an address in `trusted_proxies`. Otherwise falls back to the direct connection address.
 fn extract_client_addr(
     headers: &HeaderMap,
     connect_addr: Option<SocketAddr>,
+    trusted_proxies: &[ipnet::IpNet],
 ) -> Option<SocketAddr> {
-    // Try X-Forwarded-For header (for proxied requests)
-    if let Some(forwarded) = headers
-        .get("x-forwarded-for")
-        .and_then(|h| h.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .and_then(|ip_str| ip_str.trim().parse::<std::net::IpAddr>().ok())
-    {
-        // Use port from connect_addr if available, otherwise use port 443 (default HTTPS)
-        let port = connect_addr.map(|a| a.port()).unwrap_or(443);
-        return Some(SocketAddr::new(forwarded, port));
+    // Only trust X-Forwarded-For if direct connection is from a trusted proxy
+    if let Some(addr) = connect_addr {
+        let is_trusted = trusted_proxies
+            .iter()
+            .any(|net| net.contains(&addr.ip()));
+        if is_trusted
+            && let Some(forwarded) = headers
+                .get("x-forwarded-for")
+                .and_then(|h| h.to_str().ok())
+                .and_then(|s| s.split(',').next())
+                .and_then(|ip_str| ip_str.trim().parse::<std::net::IpAddr>().ok())
+        {
+            return Some(SocketAddr::new(forwarded, addr.port()));
+        }
     }
 
     // Fall back to direct connection address
@@ -235,7 +254,7 @@ fn extract_client_addr(
 /// takes the `State` and `Query` extracts. It returns an `axum::Response`
 /// so it can map directly to HTTP status codes and body bytes.
 async fn handle_get_query(
-    State(handler): State<Arc<dyn RequestHandler>>,
+    State(state): State<DohState>,
     ConnectInfo(connect_addr): ConnectInfo<SocketAddr>,
     AxumQuery(params): AxumQuery<HashMap<String, String>>,
     headers: HeaderMap,
@@ -243,8 +262,9 @@ async fn handle_get_query(
     // GET requests use ?dns= query parameter with base64url-encoded DNS message (RFC 8484 Section 4.1)
     debug!("Handling DoH GET request");
 
+    let handler = &state.handler;
     // Extract client address
-    let client_addr = extract_client_addr(&headers, Some(connect_addr));
+    let client_addr = extract_client_addr(&headers, Some(connect_addr), &state.trusted_proxies);
 
     // Extract the 'dns' parameter
     let dns_param = match params.get("dns") {
@@ -353,15 +373,16 @@ async fn handle_get_query(
 /// Like `handle_get_query`, this function is an `axum` handler and returns
 /// an `axum::Response`.
 async fn handle_post_query(
-    State(handler): State<Arc<dyn RequestHandler>>,
+    State(state): State<DohState>,
     ConnectInfo(connect_addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     debug!("Handling DoH POST request");
 
+    let handler = &state.handler;
     // Extract client address
-    let client_addr = extract_client_addr(&headers, Some(connect_addr));
+    let client_addr = extract_client_addr(&headers, Some(connect_addr), &state.trusted_proxies);
     // Verify content type
     if let Some(content_type) = headers.get(header::CONTENT_TYPE) {
         if content_type != "application/dns-message" {
@@ -533,7 +554,7 @@ mod tests {
 
         let connect_addr = "127.0.0.1:12345".parse().unwrap();
         let resp = handle_get_query(
-            State(Arc::new(TestHandler)),
+            State(DohState { handler: Arc::new(TestHandler), trusted_proxies: Arc::new(Vec::new()) }),
             ConnectInfo(connect_addr),
             AxumQuery(params),
             HeaderMap::new(),
@@ -564,7 +585,7 @@ mod tests {
 
         let connect_addr = "127.0.0.1:12345".parse().unwrap();
         let resp = handle_post_query(
-            State(Arc::new(TestHandler)),
+            State(DohState { handler: Arc::new(TestHandler), trusted_proxies: Arc::new(Vec::new()) }),
             ConnectInfo(connect_addr),
             headers,
             AxumBytes::from(data.clone()),
@@ -592,7 +613,7 @@ mod tests {
         let headers = HeaderMap::new();
         let connect_addr = "127.0.0.1:12345".parse().unwrap();
         let resp = handle_post_query(
-            State(Arc::new(TestHandler)),
+            State(DohState { handler: Arc::new(TestHandler), trusted_proxies: Arc::new(Vec::new()) }),
             ConnectInfo(connect_addr),
             headers,
             AxumBytes::from(data),
@@ -612,7 +633,7 @@ mod tests {
         headers.insert(CONTENT_TYPE, "text/plain".parse().unwrap());
         let connect_addr = "127.0.0.1:12345".parse().unwrap();
         let resp = handle_post_query(
-            State(Arc::new(TestHandler)),
+            State(DohState { handler: Arc::new(TestHandler), trusted_proxies: Arc::new(Vec::new()) }),
             ConnectInfo(connect_addr),
             headers,
             AxumBytes::from(data),
@@ -635,7 +656,7 @@ mod tests {
         let params: HashMap<String, String> = HashMap::new();
         let connect_addr = "127.0.0.1:12345".parse().unwrap();
         let resp = handle_get_query(
-            State(Arc::new(TestHandler)),
+            State(DohState { handler: Arc::new(TestHandler), trusted_proxies: Arc::new(Vec::new()) }),
             ConnectInfo(connect_addr),
             AxumQuery(params),
             HeaderMap::new(),
@@ -650,7 +671,7 @@ mod tests {
         params.insert("dns".to_string(), "!!not_base64!!".to_string());
         let connect_addr = "127.0.0.1:12345".parse().unwrap();
         let resp = handle_get_query(
-            State(Arc::new(TestHandler)),
+            State(DohState { handler: Arc::new(TestHandler), trusted_proxies: Arc::new(Vec::new()) }),
             ConnectInfo(connect_addr),
             AxumQuery(params),
             HeaderMap::new(),
@@ -667,7 +688,7 @@ mod tests {
         params.insert("dns".to_string(), encoded);
         let connect_addr = "127.0.0.1:12345".parse().unwrap();
         let resp = handle_get_query(
-            State(Arc::new(TestHandler)),
+            State(DohState { handler: Arc::new(TestHandler), trusted_proxies: Arc::new(Vec::new()) }),
             ConnectInfo(connect_addr),
             AxumQuery(params),
             HeaderMap::new(),
@@ -689,7 +710,7 @@ mod tests {
 
         let connect_addr = "127.0.0.1:12345".parse().unwrap();
         let resp_get = handle_get_query(
-            State(Arc::new(TestHandlerErr)),
+            State(DohState { handler: Arc::new(TestHandlerErr), trusted_proxies: Arc::new(Vec::new()) }),
             ConnectInfo(connect_addr),
             AxumQuery(params.clone()),
             HeaderMap::new(),
@@ -702,7 +723,7 @@ mod tests {
         headers.insert(CONTENT_TYPE, "application/dns-message".parse().unwrap());
         let connect_addr = "127.0.0.1:12345".parse().unwrap();
         let resp_post = handle_post_query(
-            State(Arc::new(TestHandlerErr)),
+            State(DohState { handler: Arc::new(TestHandlerErr), trusted_proxies: Arc::new(Vec::new()) }),
             ConnectInfo(connect_addr),
             headers,
             AxumBytes::from(data),

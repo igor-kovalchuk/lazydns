@@ -158,9 +158,9 @@ impl TcpServer {
 
         let msg_len = u16::from_be_bytes(len_buf) as usize;
 
-        if msg_len > max_size {
+        if msg_len < 12 || msg_len > max_size {
             return Err(Error::DnsProtocol(format!(
-                "Message too large: {} > {}",
+                "Invalid message length: {} (expected 12..={})",
                 msg_len, max_size
             )));
         }

@@ -46,6 +46,9 @@ pub mod traits;
 /// Metadata key used by control-flow plugins to stop execution.
 pub const RETURN_FLAG: &str = "__return_flag";
 
+/// Maximum number of goto hops before breaking to prevent infinite loops.
+const MAX_GOTO_HOPS: usize = 16;
+
 // Re-export commonly used types
 pub use builder::PluginBuilder;
 pub use context::Context;
@@ -112,7 +115,18 @@ impl RequestHandler for PluginHandler {
 
         // Handle goto labels set by plugins (goto replaces the current sequence)
         // Execute goto targets in a loop in case a goto target sets another goto.
+        let mut goto_hops = 0;
         while ctx.has_metadata("goto_label") {
+            goto_hops += 1;
+            if goto_hops > MAX_GOTO_HOPS {
+                warn!(
+                    "Goto chain exceeded {} hops, breaking to prevent infinite loop",
+                    MAX_GOTO_HOPS
+                );
+                ctx.remove_metadata("goto_label");
+                break;
+            }
+
             if let Some(target) = ctx.get_metadata::<String>("goto_label").cloned() {
                 // Remove goto label metadata and return flag before executing target
                 ctx.remove_metadata("goto_label");

@@ -6,7 +6,7 @@ The `acl` plugin controls access to the DNS server based on the client's IP addr
 
 - Rules are evaluated in the order configured; the first matching rule wins.
 - If no rule matches, the plugin uses the configured `default` action (`allow` or `deny`).
-- The plugin reads the client IP from request metadata key `client_ip`. If `client_ip` is absent, the plugin defaults to `127.0.0.1` (and logs a warning).
+- The plugin reads the client IP from request metadata key `client_ip`. If `client_ip` is absent, the plugin refuses the query with `REFUSED` (fail-closed) and logs a warning.
 - Default priority: **2000** (runs very early in the pipeline).
 
 ## Configuration
@@ -46,5 +46,5 @@ Notes:
 
 ## Troubleshooting
 
-- If clients are being unexpectedly denied, ensure the server populates `client_ip` metadata with the correct remote address.
+- If clients are being unexpectedly denied, ensure the server populates `client_ip` metadata with the correct remote address. When `client_ip` is missing entirely, the plugin returns REFUSED as a safety measure.
 - Check rule ordering for overlapping networks (place specific prefixes first).

@@ -58,6 +58,8 @@ pub struct RateLimitPlugin {
     window_secs: u64,
     /// Storage for rate limit tracking
     limits: Arc<DashMap<IpAddr, RateLimitEntry>>,
+    /// Maximum number of tracked entries before emergency cleanup
+    max_entries: usize,
 }
 
 impl RateLimitPlugin {
@@ -72,6 +74,7 @@ impl RateLimitPlugin {
             max_queries,
             window_secs,
             limits: Arc::new(DashMap::new()),
+            max_entries: 100_000,
         }
     }
 
@@ -100,6 +103,11 @@ impl RateLimitPlugin {
                 count: 1,
                 window_start: now,
             });
+
+        // Emergency cleanup if over capacity
+        if self.limits.len() > self.max_entries {
+            self.cleanup();
+        }
 
         should_limit
     }
@@ -283,7 +291,15 @@ impl Plugin for RateLimitPlugin {
             }
         }
 
-        Ok(Arc::new(RateLimitPlugin::new(max_queries, window_secs)))
+        let mut plugin = RateLimitPlugin::new(max_queries, window_secs);
+
+        if let Some(v) = args.get("max_entries")
+            && let Some(n) = v.as_u64()
+        {
+            plugin.max_entries = n as usize;
+        }
+
+        Ok(Arc::new(plugin))
     }
 }
 

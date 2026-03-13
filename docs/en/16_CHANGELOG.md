@@ -2,6 +2,35 @@
 
 This file contains high-level release notes and migration guidance.
 
+## Release v0.3.15 - 2026-03-14
+
+**Summary**: Security and stability improvements based on a comprehensive code review. Fixes 2 critical, 3 high, 4 medium, and 5 low severity issues.
+
+**Security**
+
+- fix(plugin): add goto chain cycle detection with MAX_GOTO_HOPS=16 to prevent infinite loops
+- fix(config): fix circular `!include` detection — visited set is now checked in recursive includes
+- fix(cache): include DNSSEC DO bit in cache keys to prevent DNSSEC/non-DNSSEC response mixing
+- fix(doh): add `trusted_proxies` config — X-Forwarded-For is only trusted from configured proxy networks
+- fix(acl): fail-closed when client IP metadata is missing (REFUSED instead of defaulting to localhost)
+
+**Stability**
+
+- fix(forward): replace `.unwrap()` on health tracker mutex with lock poisoning recovery
+- fix(fallback): replace `.expect()` on RwLock with lock poisoning recovery pattern
+- fix(ratelimit): add `max_entries` cap (default 100k) to prevent unbounded DashMap growth under DDoS
+- fix(builder): return errors for missing plugins in sequences instead of silently skipping
+
+**Protocol**
+
+- fix(wire): map YXDomain, YXRRSet, NXRRSet, NotAuth, NotZone response codes correctly (were all mapped to ServFail)
+- fix(wire): add SRV and CAA record type support in wire format conversion
+- fix(tcp,dot,doq): add minimum DNS message length validation (12 bytes) across all transports
+
+**Bug Fixes**
+
+- fix(cache): guard against division by zero when original_ttl is 0 in lazy refresh threshold calculation
+
 ## Release v0.3.13 - 2026-2-15
 
 **Summary**: Patch release fixing A/AAAA response type mismatch in Forward plugin's concurrent mode, which caused incorrect caching and response serving.

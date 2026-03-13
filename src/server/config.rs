@@ -68,6 +68,10 @@ pub struct ServerConfig {
 
     /// DoH query path (default: /dns-query)
     pub doh_path: Option<String>,
+
+    /// Trusted proxy addresses/networks allowed to set X-Forwarded-For.
+    /// When empty (default), X-Forwarded-For is never trusted.
+    pub trusted_proxies: Vec<ipnet::IpNet>,
 }
 
 impl std::fmt::Debug for ServerConfig {
@@ -111,6 +115,7 @@ impl Default for ServerConfig {
             cert_path: None,
             key_path: None,
             doh_path: None,
+            trusted_proxies: Vec::new(),
         }
     }
 }
@@ -224,6 +229,12 @@ impl ServerConfig {
     /// Set the DoH query path.
     pub fn with_doh_path(mut self, path: String) -> Self {
         self.doh_path = Some(path);
+        self
+    }
+
+    /// Set trusted proxy networks for X-Forwarded-For header.
+    pub fn with_trusted_proxies(mut self, proxies: Vec<ipnet::IpNet>) -> Self {
+        self.trusted_proxies = proxies;
         self
     }
 }

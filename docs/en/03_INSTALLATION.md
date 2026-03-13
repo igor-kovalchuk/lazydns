@@ -77,6 +77,28 @@ docker run -d \
 	lazywalker/lazydns:latest
 ```
 
+### 6. MikroTik RouterOS Container
+
+Run lazydns as a container on MikroTik RouterOS v7.22+ (CHR on x86_64, RB5009 on arm64).
+
+**Prerequisites**: RouterOS v7.22+, container package installed, external storage recommended.
+
+```bash
+# Build the image (on your workstation)
+make routeros-minimal   # arm64 for RB5009
+make routeros-full      # x86_64 for CHR
+
+# Upload to router
+scp routeros/lazydns-routeros-arm64.tar admin@192.168.88.1:/disk1/
+
+# On the router: import the setup script
+/import file=setup.rsc
+```
+
+Images are built with [melange + apko](https://edu.chainguard.dev/open-source/build-tools/apko/getting-started-with-apko/) (Chainguard toolchain) — no Dockerfile, fully declarative YAML.
+
+See [routeros/README.md](../../routeros/README.md) for the full deployment guide including veth networking, DNS redirect, and troubleshooting.
+
 ## Upgrading
 - From `cargo install`: `cargo install --force lazydns`
 - From APT: `sudo apt update && sudo apt upgrade` (package upgrades coming from the repo)

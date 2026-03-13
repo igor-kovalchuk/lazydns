@@ -34,8 +34,9 @@ This repository implements a simplified sequence constructor in the executable p
 ```
 
 Notes:
-- `plugins` (simple list) is a convenience for a straight, unconditional sequence of plugin tags.
+- `plugins` (simple list) is not yet supported and will return a configuration error. Use `rules` with `exec` entries instead.
 - `rules` supports per-rule `matches` (an array of matcher expressions) and an `exec` string (an executable plugin name or quick-setup string).
+- If a rule references a plugin that does not exist (e.g., a misspelled tag or `$missing_plugin`), the sequence build fails with a configuration error. This prevents silent misconfiguration where steps are silently dropped.
 
 ## Matchers (built-in)
 

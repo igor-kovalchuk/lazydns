@@ -98,18 +98,24 @@ impl FallbackPlugin {
 
     /// Return how many resolved child plugins there are (public helper)
     pub fn resolved_child_count(&self) -> usize {
-        self.plugins
-            .read()
-            .expect("FallbackPlugin plugins RwLock poisoned")
-            .len()
+        match self.plugins.read() {
+            Ok(guard) => guard.len(),
+            Err(poisoned) => {
+                tracing::warn!("FallbackPlugin plugins RwLock poisoned, recovering");
+                poisoned.into_inner().len()
+            }
+        }
     }
 
     /// Return how many pending child names remain (public helper)
     pub fn pending_child_count(&self) -> usize {
-        self.pending
-            .read()
-            .expect("FallbackPlugin pending RwLock poisoned")
-            .len()
+        match self.pending.read() {
+            Ok(guard) => guard.len(),
+            Err(poisoned) => {
+                tracing::warn!("FallbackPlugin pending RwLock poisoned, recovering");
+                poisoned.into_inner().len()
+            }
+        }
     }
 
     /// Check if we should try the next plugin
@@ -155,10 +161,13 @@ impl Plugin for FallbackPlugin {
 
     async fn execute(&self, ctx: &mut Context) -> Result<()> {
         let plugins = {
-            self.plugins
-                .read()
-                .expect("FallbackPlugin plugins RwLock poisoned")
-                .clone()
+            match self.plugins.read() {
+                Ok(guard) => guard.clone(),
+                Err(poisoned) => {
+                    tracing::warn!("FallbackPlugin plugins RwLock poisoned, recovering");
+                    poisoned.into_inner().clone()
+                }
+            }
         };
 
         debug!("Fallback: plugin count = {}", plugins.len());

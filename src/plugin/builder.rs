@@ -77,19 +77,12 @@ impl PluginBuilder {
                 if let Value::Mapping(map) = &config.args {
                     // Check if args contains "plugins" key (simple format)
                     if let Some(plugins_value) = map.get(Value::String("plugins".to_string())) {
-                        if let Value::Sequence(plugin_names) = plugins_value {
-                            let plugins = Vec::new();
-                            for name_value in plugin_names {
-                                if let Value::String(_name) = name_value {
-                                    // We'll resolve plugin references in a second pass
-                                    // For now, store the name and resolve later
-                                    // This is a placeholder - actual resolution needs to be implemented
-                                    warn!(
-                                        "Sequence plugin with 'plugins' key not fully implemented yet"
-                                    );
-                                }
-                            }
-                            Arc::new(SequencePlugin::new(plugins))
+                        if let Value::Sequence(_plugin_names) = plugins_value {
+                            return Err(Error::Config(format!(
+                                "Sequence plugin '{}' uses 'plugins' key which is not yet supported. \
+                                 Use 'steps' with exec/matches format instead.",
+                                config.effective_name()
+                            )));
                         } else {
                             return Err(Error::Config(
                                 "sequence 'plugins' must be an array".to_string(),
@@ -335,8 +328,9 @@ fn parse_sequence_steps(builder: &PluginBuilder, sequence: &[Value]) -> Result<V
                             steps.push(SequenceStep::Exec(plugin));
                         }
                         Err(e) => {
-                            // Skip this step if plugin not found, but continue parsing
-                            warn!("Skipping exec step in sequence: {}", e);
+                            return Err(Error::Config(format!(
+                                "Failed to resolve exec step in sequence: {}", e
+                            )));
                         }
                     }
                 } else {
@@ -948,10 +942,10 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_sequence_steps_skips_missing_plugins() {
+    fn test_parse_sequence_steps_errors_on_missing_plugins() {
         let builder = PluginBuilder::new();
 
-        // Create a sequence with both valid and invalid (missing) plugin references
+        // Create a sequence with a missing plugin reference
         let sequence = vec![
             // Valid step
             Value::Mapping({
@@ -971,34 +965,11 @@ mod tests {
                 );
                 map
             }),
-            // Another valid step
-            Value::Mapping({
-                let mut map = serde_yaml::Mapping::new();
-                map.insert(
-                    Value::String("exec".to_string()),
-                    Value::String("reject".to_string()),
-                );
-                map
-            }),
         ];
 
-        // Should succeed and contain only the valid steps (skip the missing one)
-        let steps = parse_sequence_steps(&builder, &sequence).unwrap();
-        assert_eq!(steps.len(), 2); // Only the two valid steps
-
-        match &steps[0] {
-            crate::plugins::executable::SequenceStep::Exec(plugin) => {
-                assert_eq!(plugin.name(), "accept");
-            }
-            _ => panic!("Expected Exec step"),
-        }
-
-        match &steps[1] {
-            crate::plugins::executable::SequenceStep::Exec(plugin) => {
-                assert_eq!(plugin.name(), "reject");
-            }
-            _ => panic!("Expected Exec step"),
-        }
+        // Should return an error for the missing plugin
+        let result = parse_sequence_steps(&builder, &sequence);
+        assert!(result.is_err());
     }
 
     #[test]

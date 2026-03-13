@@ -163,6 +163,14 @@ async fn handle_stream(
         .map_err(|e| crate::Error::Io(std::io::Error::other(e)))?;
     let msg_len = u16::from_be_bytes(len_buf) as usize;
 
+    // Validate message length (DNS header is 12 bytes minimum)
+    if msg_len < 12 {
+        return Err(crate::Error::DnsProtocol(format!(
+            "DoQ message too small: {} bytes (minimum 12)",
+            msg_len
+        )));
+    }
+
     // Read DNS message
     let mut buf = vec![0u8; msg_len];
     recv.read_exact(&mut buf)

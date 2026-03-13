@@ -99,7 +99,7 @@ fn substitute_env_vars(content: &str) -> Result<String> {
 fn process_includes(
     content: &str,
     base_dir: Option<&Path>,
-    _visited: &mut HashSet<PathBuf>,
+    visited: &mut HashSet<PathBuf>,
 ) -> Result<String> {
     let mut result = content.to_string();
 
@@ -114,6 +114,22 @@ fn process_includes(
             PathBuf::from(include_path)
         };
 
+        // Detect circular includes
+        let canonical = resolved_path.canonicalize().map_err(|e| {
+            Error::Config(format!(
+                "Failed to resolve include path {}: {}",
+                resolved_path.display(),
+                e
+            ))
+        })?;
+        if visited.contains(&canonical) {
+            return Err(Error::Config(format!(
+                "Circular include detected: {}",
+                resolved_path.display()
+            )));
+        }
+        visited.insert(canonical);
+
         // Read included file
         let included_contents = fs::read_to_string(&resolved_path).map_err(|e| {
             Error::Config(format!(
@@ -126,7 +142,7 @@ fn process_includes(
         // Recursively process the included content
         let included_contents = substitute_env_vars(&included_contents)?;
         let included_contents =
-            process_includes(&included_contents, resolved_path.parent(), _visited)?;
+            process_includes(&included_contents, resolved_path.parent(), visited)?;
 
         result = result.replace(full_match, &included_contents);
     }
