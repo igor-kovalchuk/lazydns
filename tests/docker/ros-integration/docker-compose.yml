@@ -1,0 +1,44 @@
+# RouterOS CHR integration test environment
+#
+# Two containers on an isolated network:
+#   routeros  (CHR in QEMU)  — real RouterOS v7 with REST API
+#   test-runner              — shell + curl + jq, runs test cases
+#
+# Usage: docker compose up --build --abort-on-container-exit --exit-code-from test-runner
+
+services:
+  routeros:
+    image: evilfreelancer/docker-routeros:7.18
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun
+    ports:
+      - "8080:80"      # HTTP (REST API)
+      - "8443:443"     # HTTPS (REST API, self-signed cert — for TLS tests)
+      - "2222:22"      # SSH
+    networks:
+      ros-test:
+        ipv4_address: 172.21.0.10
+
+  test-runner:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      - routeros
+    networks:
+      ros-test:
+        ipv4_address: 172.21.0.20
+    environment:
+      - ROS_ADDR=172.21.0.10
+      - ROS_PORT=80
+      - ROS_USER=admin
+      - ROS_PASS=
+
+networks:
+  ros-test:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.21.0.0/24

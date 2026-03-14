@@ -213,6 +213,32 @@ description = "Docker integration tests (build + run + cleanup)"
 dependencies = ["test-docker-run"]
 run_task = "test-docker-cleanup"
 
+# ── RouterOS CHR Integration Tests ───────────────────────────────────
+
+[tasks.test-ros]
+description = "Integration tests against real RouterOS CHR (requires Docker)"
+script = '''
+docker compose -f tests/docker/ros-integration/docker-compose.yml up \
+    --build --abort-on-container-exit --exit-code-from test-runner
+docker compose -f tests/docker/ros-integration/docker-compose.yml down -v
+'''
+
+[tasks.test-ros-up]
+description = "Start RouterOS CHR for manual testing"
+script = '''
+docker compose -f tests/docker/ros-integration/docker-compose.yml up -d routeros
+echo ""
+echo "RouterOS booting... (takes ~45s for QEMU)"
+echo "  REST API: http://localhost:8080/rest/"
+echo "  SSH:      ssh -p 2222 admin@localhost"
+echo ""
+echo "Stop with: cargo make test-ros-down"
+'''
+
+[tasks.test-ros-down]
+description = "Stop RouterOS CHR"
+script = "docker compose -f tests/docker/ros-integration/docker-compose.yml down -v"
+
 # ── Legacy Cross-Build (wraps scripts/cross_build.sh) ────────────────
 
 [tasks.build-for]
