@@ -149,11 +149,25 @@ impl From<&super::types::RouteUpdate> for RosRouteUpdateRequest {
     }
 }
 
-/// RouterOS JSON for the add-route response (just the .id).
+/// RouterOS JSON for the add-route response.
+///
+/// RouterOS v7 may return either `{"ret": "*ID"}` or the full route object
+/// with `{".id": "*ID", ...}`. This struct handles both formats.
 #[derive(Debug, Deserialize)]
 pub struct RosAddResponse {
-    #[serde(rename = "ret")]
-    pub id: String,
+    /// Present when RouterOS returns `{"ret": "*ID"}`
+    #[serde(default)]
+    pub ret: Option<String>,
+    /// Present when RouterOS returns the full route object
+    #[serde(rename = ".id", default)]
+    pub dot_id: Option<String>,
+}
+
+impl RosAddResponse {
+    /// Extract the resource ID from whichever field is present.
+    pub fn id(&self) -> Option<&str> {
+        self.ret.as_deref().or(self.dot_id.as_deref())
+    }
 }
 
 /// RouterOS JSON representation for a routing table.
@@ -324,10 +338,18 @@ mod tests {
     }
 
     #[test]
-    fn test_deserialize_add_response() {
+    fn test_deserialize_add_response_ret() {
         let json = r#"{"ret": "*1B"}"#;
         let resp: RosAddResponse = serde_json::from_str(json).unwrap();
-        assert_eq!(resp.id, "*1B");
+        assert_eq!(resp.id(), Some("*1B"));
+    }
+
+    #[test]
+    fn test_deserialize_add_response_dot_id() {
+        // RouterOS 7.18 returns full object with .id
+        let json = r#"{".id": "*2C", "dst-address": "10.0.0.0/8", "gateway": "192.168.1.1"}"#;
+        let resp: RosAddResponse = serde_json::from_str(json).unwrap();
+        assert_eq!(resp.id(), Some("*2C"));
     }
 
     #[test]

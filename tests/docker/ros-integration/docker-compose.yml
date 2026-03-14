@@ -9,10 +9,14 @@
 services:
   routeros:
     image: evilfreelancer/docker-routeros:7.18
+    platform: linux/amd64
+    entrypoint: ["/bin/bash", "/entrypoint-patch.sh"]
     cap_add:
       - NET_ADMIN
     devices:
       - /dev/net/tun
+    volumes:
+      - ./entrypoint-patch.sh:/entrypoint-patch.sh:ro
     ports:
       - "8080:80"      # HTTP (REST API)
       - "8443:443"     # HTTPS (REST API, self-signed cert — for TLS tests)

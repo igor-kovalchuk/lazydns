@@ -247,7 +247,10 @@ impl RosClient {
                     .json()
                     .await
                     .map_err(|e| RosError::InvalidResponse(e.to_string()))?;
-                Ok(ResourceId(add_resp.id))
+                let id = add_resp.id().ok_or_else(|| {
+                    RosError::InvalidResponse("no .id or ret in add response".to_string())
+                })?;
+                Ok(ResourceId(id.to_string()))
             }
         })
         .await
@@ -462,7 +465,10 @@ impl RosClient {
                     .json()
                     .await
                     .map_err(|e| RosError::InvalidResponse(e.to_string()))?;
-                Ok(ResourceId(add_resp.id))
+                let id = add_resp.id().ok_or_else(|| {
+                    RosError::InvalidResponse("no .id or ret in add response".to_string())
+                })?;
+                Ok(ResourceId(id.to_string()))
             }
         })
         .await

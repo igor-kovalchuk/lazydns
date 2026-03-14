@@ -1,4 +1,4 @@
-FROM alpine:3.21
+FROM mirror.gcr.io/library/alpine:3.21
 RUN apk add --no-cache curl jq bash
 COPY provision.sh /provision.sh
 COPY run-tests.sh /run-tests.sh

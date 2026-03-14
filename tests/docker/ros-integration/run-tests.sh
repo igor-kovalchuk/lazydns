@@ -102,11 +102,11 @@ fi
 echo "--- CRUD Operations ---"
 
 ADD_RESP=$(ros_put "ip/route" '{"dst-address":"10.99.0.0/24","gateway":"172.21.0.1","routing-table":"test-lazydns","comment":"lazydns:test:crud-add","distance":"5"}')
-ROUTE_ID=$(echo "$ADD_RESP" | jq -r '.ret // empty')
+ROUTE_ID=$(echo "$ADD_RESP" | jq -r '.ret // .[".id"] // empty')
 if [ -n "$ROUTE_ID" ]; then
     pass "test_ros_add_route: PUT /ip/route returns id=$ROUTE_ID"
 else
-    fail "test_ros_add_route: PUT /ip/route did not return .ret"
+    fail "test_ros_add_route: PUT /ip/route did not return .ret or .id"
     ROUTE_ID=""
 fi
 
@@ -146,7 +146,7 @@ fi
 echo "--- Tagged Routes ---"
 
 TAG_RESP=$(ros_put "ip/route" '{"dst-address":"10.88.0.0/24","gateway":"172.21.0.1","routing-table":"test-lazydns","comment":"lazydns:vpn-split:example.com"}')
-TAG_ID=$(echo "$TAG_RESP" | jq -r '.ret // empty')
+TAG_ID=$(echo "$TAG_RESP" | jq -r '.ret // .[".id"] // empty')
 if [ -n "$TAG_ID" ]; then
     pass "test_ros_add_route_with_tag: added tagged route id=$TAG_ID"
 else
@@ -154,7 +154,7 @@ else
 fi
 
 TAG_RESP2=$(ros_put "ip/route" '{"dst-address":"10.88.1.0/24","gateway":"172.21.0.1","routing-table":"test-lazydns","comment":"lazydns:vpn-split:another.com"}')
-TAG_ID2=$(echo "$TAG_RESP2" | jq -r '.ret // empty')
+TAG_ID2=$(echo "$TAG_RESP2" | jq -r '.ret // .[".id"] // empty')
 
 # ── Test: Filter by Comment ──────────────────────────────────────
 
@@ -184,7 +184,7 @@ for i in $(seq 1 100); do
     # Generate unique /32 destinations: 10.100.0.1 through 10.100.0.100
     RESP=$(ros_put "ip/route" \
         "{\"dst-address\":\"10.100.0.${i}/32\",\"gateway\":\"172.21.0.1\",\"routing-table\":\"test-lazydns\",\"comment\":\"lazydns:batch-test:route-${i}\"}" 2>/dev/null || echo "ERROR")
-    ID=$(echo "$RESP" | jq -r '.ret // empty' 2>/dev/null || true)
+    ID=$(echo "$RESP" | jq -r '.ret // .[".id"] // empty' 2>/dev/null || true)
     if [ -n "$ID" ] && [ "$ID" != "null" ]; then
         BATCH_OK=$((BATCH_OK + 1))
         BATCH_IDS="${BATCH_IDS} ${ID}"
@@ -231,7 +231,7 @@ assert_contains "test_ros_add_routing_table: test-lazydns table exists" "$TABLE_
 # ── Test: Route in Custom Table ──────────────────────────────────
 
 CUSTOM_RESP=$(ros_put "ip/route" '{"dst-address":"10.77.0.0/24","gateway":"172.21.0.1","routing-table":"test-lazydns","comment":"lazydns:test:custom-table"}')
-CUSTOM_ID=$(echo "$CUSTOM_RESP" | jq -r '.ret // empty')
+CUSTOM_ID=$(echo "$CUSTOM_RESP" | jq -r '.ret // .[".id"] // empty')
 if [ -n "$CUSTOM_ID" ]; then
     CUSTOM_ROUTE=$(ros_get "ip/route/${CUSTOM_ID}")
     CUSTOM_TABLE=$(echo "$CUSTOM_ROUTE" | jq -r '.["routing-table"]')
@@ -245,7 +245,7 @@ echo "--- Filtering ---"
 
 # Add a route with exact comment for testing server-side filter
 FILTER_RESP=$(ros_put "ip/route" '{"dst-address":"10.66.0.0/24","gateway":"172.21.0.1","routing-table":"test-lazydns","comment":"lazydns:filter-test:exact"}')
-FILTER_ID=$(echo "$FILTER_RESP" | jq -r '.ret // empty')
+FILTER_ID=$(echo "$FILTER_RESP" | jq -r '.ret // .[".id"] // empty')
 
 # Test exact comment match via query param
 EXACT_RESULT=$(curl -sf -u "${AUTH}" "${ROS_URL}/ip/route?comment=lazydns:filter-test:exact" 2>/dev/null || echo "[]")
@@ -266,7 +266,7 @@ echo "--- Error Handling ---"
 
 # Duplicate route
 DUP_RESP1=$(ros_put "ip/route" '{"dst-address":"10.55.0.0/24","gateway":"172.21.0.1","routing-table":"test-lazydns","comment":"lazydns:test:dup"}')
-DUP_ID=$(echo "$DUP_RESP1" | jq -r '.ret // empty')
+DUP_ID=$(echo "$DUP_RESP1" | jq -r '.ret // .[".id"] // empty')
 DUP_STATUS=$(ros_status -X PUT "${ROS_URL}/ip/route" \
     -H "Content-Type: application/json" \
     -d '{"dst-address":"10.55.0.0/24","gateway":"172.21.0.1","routing-table":"test-lazydns","comment":"lazydns:test:dup2"}')
@@ -287,14 +287,12 @@ assert_eq "test_ros_error_not_found: non-existent ID returns 404" "404" "$NF_STA
 echo "--- IPv6 ---"
 
 V6_RESP=$(ros_put "ipv6/route" '{"dst-address":"2001:db8::/32","gateway":"::1","comment":"lazydns:test:ipv6"}' 2>/dev/null || echo "ERROR")
-V6_ID=$(echo "$V6_RESP" | jq -r '.ret // empty' 2>/dev/null || true)
-if [ -n "$V6_ID" ] && [ "$V6_ID" != "null" ]; then
+V6_ID=$(echo "$V6_RESP" | jq -r '.ret // .[".id"] // empty' 2>/dev/null || true)
+if [ -n "$V6_ID" ] && [ "$V6_ID" != "null" ] && [ "$V6_ID" != "" ]; then
     pass "test_ros_ipv6_route: added IPv6 route id=$V6_ID"
     ros_delete "ipv6/route/${V6_ID}" > /dev/null 2>&1 || true
 else
-    # IPv6 might not be fully supported in CHR QEMU
-    echo "  INFO: IPv6 route add returned: $V6_RESP"
-    pass "test_ros_ipv6_route: skipped (CHR may not support IPv6 routing)"
+    fail "test_ros_ipv6_route: failed to add IPv6 route (response: $V6_RESP)"
 fi
 
 # ── Cleanup ──────────────────────────────────────────────────────
