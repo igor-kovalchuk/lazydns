@@ -9,6 +9,7 @@
 #      (requires physical button press or cold reboot to confirm)
 #   4. External storage recommended (USB or disk1)
 #   5. lazydns image uploaded to disk1/ (e.g., lazydns-routeros-arm64.tar)
+#   6. config.yaml uploaded to disk1/lazydns/config/config.yaml
 #
 # Usage:
 #   Upload this script and run: /import file=setup.rsc
@@ -75,11 +76,12 @@
     /container/envs/add list=lazydns_env key=TZ value="UTC"
 }
 
-# ── Mount: Persistent Config (optional, for customization) ──────────
+# ── Mount: Config directory (required — image contains binary only) ──
 :if ([:len [/container/mounts/find where list="lazydns_mnt"]] = 0) do={
     /container/mounts/add list=lazydns_mnt \
         src="disk1/lazydns/config" dst="/etc/lazydns"
     :log info "Added config mount disk1/lazydns/config -> /etc/lazydns"
+    :log info "IMPORTANT: upload config.yaml to disk1/lazydns/config/ before starting"
 }
 
 # ── Create Container ────────────────────────────────────────────────
@@ -87,6 +89,7 @@
     /container/add file=$imagefile \
         interface=$vethName \
         envlist=lazydns_env \
+        mountlists=lazydns_mnt \
         root-dir="disk1/lazydns/root" \
         start-on-boot=yes \
         logging=yes \

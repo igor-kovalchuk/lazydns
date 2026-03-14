@@ -2,7 +2,7 @@
 
 Run lazydns as a distroless container on MikroTik RouterOS v7.22+ for encrypted DNS forwarding with caching.
 
-Images are truly distroless — they contain only the statically-linked lazydns binary and its config file. No shell, no package manager, no CA bundle (rustls embeds root certificates), no libc (musl statically linked), no Alpine system files. Built with [melange + apko](https://edu.chainguard.dev/open-source/build-tools/apko/getting-started-with-apko/) (Chainguard toolchain).
+Images are truly distroless — they contain only the statically-linked lazydns binary. No config, no shell, no package manager, no CA bundle (rustls embeds root certificates), no libc (musl statically linked). Configuration is mounted from the router's filesystem at runtime.
 
 ## Supported Platforms
 
@@ -21,8 +21,7 @@ Images are truly distroless — they contain only the statically-linked lazydns 
 
 ### Build Host
 - Rust toolchain with [cross](https://github.com/cross-rs/cross) for cross-compilation
-- [melange](https://github.com/chainguard-dev/melange) — APK package builder (`brew install melange`)
-- [apko](https://github.com/chainguard-dev/apko) — OCI image assembler (`brew install apko`)
+- Docker (used by cross for cross-compilation and for image build)
 
 ## Building
 
@@ -51,14 +50,17 @@ Output files appear in `routeros/`:
 
 Press the reset button on the device (or cold reboot for CHR/x86) to confirm. This is a security measure — physical access is required.
 
-### Step 2: Upload the Image
+### Step 2: Upload the Image and Config
 
 ```bash
 # From your build machine:
 scp routeros/lazydns-routeros-arm64.tar admin@192.168.88.1:/disk1/
+scp routeros/config.yaml admin@192.168.88.1:/disk1/lazydns/config/config.yaml
 ```
 
-Or use Winbox: Files > drag and drop the .tar to disk1.
+Or use Winbox: Files > drag and drop files to disk1.
+
+The image contains only the binary — config.yaml must be uploaded to `disk1/lazydns/config/` and is mounted into the container at `/etc/lazydns/`.
 
 ### Step 3: Run the Setup Script
 
@@ -94,26 +96,14 @@ dig @192.168.88.1 example.com
 
 ## Configuration
 
-### Default Config
+### Config
 
-The container ships with `routeros/config.yaml` which provides:
+The image contains no config — you must provide `config.yaml` on the router's filesystem. A reference config is provided at `routeros/config.yaml` with:
 - DNS cache (512 entries, lazy refresh)
 - DoT upstreams: Cloudflare (1.1.1.1), Google (8.8.8.8), Quad9 (9.9.9.9)
 - UDP + TCP listeners on port 53
 
-### Custom Config
-
-To customize, place your config on the router's external storage:
-
-```
-# Create config directory on router
-/file/mkdir disk1/lazydns/config
-
-# Upload your custom config
-scp my-config.yaml admin@192.168.88.1:/disk1/lazydns/config/config.yaml
-```
-
-The setup script mounts `disk1/lazydns/config` to `/etc/lazydns` inside the container.
+The setup script mounts `disk1/lazydns/config/` to `/etc/lazydns/` inside the container.
 
 ### Environment Variables
 

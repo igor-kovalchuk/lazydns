@@ -20,6 +20,8 @@ services:
   lazydns:
     build:
       context: ./lazydns
+    volumes:
+      - ./lazydns/config.yaml:/etc/lazydns/config.yaml:ro
     depends_on:
       - upstream
     networks:

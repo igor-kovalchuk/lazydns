@@ -95,8 +95,6 @@ scp routeros/lazydns-routeros-arm64.tar admin@192.168.88.1:/disk1/
 /import file=setup.rsc
 ```
 
-Images are built with [melange + apko](https://edu.chainguard.dev/open-source/build-tools/apko/getting-started-with-apko/) (Chainguard toolchain) — no Dockerfile, fully declarative YAML.
-
 See [routeros/README.md](../../routeros/README.md) for the full deployment guide including veth networking, DNS redirect, and troubleshooting.
 
 ## Upgrading
