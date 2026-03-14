@@ -7,7 +7,8 @@ fn main() {
     // If webui/dist exists at build time, set a cfg flag for conditional compilation
     if Path::new("webui/dist").exists() {
         println!("cargo:rustc-cfg=webui_dist");
-    } else {
+    } else if std::env::var("CARGO_FEATURE_WEB_EMBED").is_ok() {
+        // Only warn when web-embed feature is enabled but dist is missing
         println!("cargo:warning=webui/dist not found; building without embedded webui assets");
     }
 }
