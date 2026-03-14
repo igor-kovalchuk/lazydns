@@ -28,6 +28,13 @@ if [ -S "$HOME/.docker/run/docker.sock" ]; then
     export DOCKER_HOST="unix://$HOME/.docker/run/docker.sock"
 fi
 
+build_webui() {
+    if [ -f "$PROJECT_DIR/webui/package.json" ]; then
+        echo "    Building WebUI..."
+        (cd "$PROJECT_DIR/webui" && npm ci --silent && npm run build)
+    fi
+}
+
 build_image() {
     local target="$1"
     local features="$2"
@@ -35,6 +42,11 @@ build_image() {
     local tag="$4"
 
     echo "==> Building lazydns for $target"
+
+    # Build WebUI assets if full features requested
+    if echo "$features" | grep -q "all-features\|web-embed"; then
+        build_webui
+    fi
 
     # Cross-compile static binary
     echo "    [1/3] Cross-compiling..."
