@@ -113,7 +113,30 @@ src/ros/
 
 ## Verification
 
-- Unit tests with mock HTTP responses (RouterOS JSON format)
-- Integration test against a real RouterOS instance (gated behind feature flag or env var)
-- Test batch operations with 100+ routes
-- Test CIDR filter matching
+### Unit Tests
+- Mock HTTP responses with RouterOS JSON format (string-typed values)
+- RouteTag parsing/encoding/matching
+- RouteFilter client-side CIDR matching
+- Reconciler::plan() with various desired/actual combinations
+- Serde roundtrip for all types
+
+### Integration Tests with Real RouterOS CHR
+MikroTik CHR runs for free in QEMU. Use [EvilFreelancer/docker-routeros](https://github.com/EvilFreelancer/docker-routeros) to run CHR inside Docker.
+
+```bash
+cargo make test-ros          # Full: boot CHR → provision → test → teardown
+cargo make test-ros-up       # Start CHR for manual testing (REST at :8080)
+cargo make test-ros-down     # Stop CHR
+```
+
+Test cases against real RouterOS:
+- CRUD: add/get/update/delete single route via REST API
+- Tagged routes: add with `lazydns:test:*` comment, filter by pattern
+- Batch: add 100 routes concurrently, verify all created, batch delete
+- Custom routing tables: create table, add route to it
+- Sync: reconcile desired vs actual (add/update/remove/idempotent)
+- IPv6: add and list IPv6 routes
+- Error handling: duplicate route, invalid gateway, non-existent ID
+
+CHR boot time: ~45s (QEMU). Total test target: < 120s including boot.
+Separate from `cargo make test` — runs only when `ros` module changes or explicitly invoked.

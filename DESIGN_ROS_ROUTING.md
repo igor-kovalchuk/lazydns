@@ -550,6 +550,166 @@ plugins:
 
 The plugin would use `RouteManager` to add/remove routes based on DNS query results. The module we're building now provides the `RouteManager` trait and `RosClient` implementation.
 
+### Integration Testing with Real RouterOS CHR
+
+MikroTik distributes CHR (Cloud Hosted Router) images for free. The [EvilFreelancer/docker-routeros](https://github.com/EvilFreelancer/docker-routeros) project runs CHR inside QEMU within a Docker container — this lets us spin up a real RouterOS instance in our docker-compose test pipeline.
+
+#### Test Architecture
+
+```
+┌──────────────────────────────────────────────────────────────────┐
+│ Docker network: ros-test                                         │
+│                                                                  │
+│  ┌───────────────┐                    ┌───────────────────────┐  │
+│  │ routeros-chr  │◄── REST API ───────│ test-runner           │  │
+│  │ (QEMU in      │    :80/rest/       │ (Rust integration     │  │
+│  │  Docker)       │                    │  tests or shell+curl) │  │
+│  │               │                    │                       │  │
+│  │ RouterOS v7   │                    │ 1. wait for boot      │  │
+│  │ :80 (www)     │                    │ 2. provision via REST │  │
+│  │ :22 (ssh)     │                    │ 3. CRUD route tests   │  │
+│  │ :8728 (api)   │                    │ 4. batch tests        │  │
+│  └───────────────┘                    │ 5. sync/reconcile     │  │
+│                                       └───────────────────────┘  │
+└──────────────────────────────────────────────────────────────────┘
+```
+
+#### CHR Container Setup
+
+```yaml
+# tests/docker/ros-integration/docker-compose.yml
+services:
+  routeros:
+    image: evilfreelancer/docker-routeros:7.18
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun
+    ports:
+      - "8080:80"      # HTTP (REST API)
+      - "2222:22"      # SSH
+    networks:
+      ros-test:
+        ipv4_address: 172.21.0.10
+    environment:
+      - ROUTEROS_DHCP_DNS=8.8.8.8
+
+  test-runner:
+    build:
+      context: .
+    depends_on:
+      - routeros
+    networks:
+      ros-test:
+        ipv4_address: 172.21.0.20
+    environment:
+      - ROS_ADDR=172.21.0.10
+      - ROS_USER=admin
+      - ROS_PASS=
+
+networks:
+  ros-test:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.21.0.0/24
+```
+
+#### Boot & Provisioning Sequence
+
+CHR takes 30-60 seconds to boot. The test runner must:
+
+1. **Wait for boot** — poll `GET http://routeros:80/rest/system/resource` until it returns 200 (or SSH port opens). Timeout after 90 seconds.
+
+2. **Enable HTTP REST API** — CHR has `www` service enabled by default on port 80 (no TLS). For testing, HTTP is sufficient (no certificate setup needed). If www is disabled, provision via SSH:
+   ```
+   /ip/service/set www disabled=no
+   ```
+
+3. **Set password** (if needed) — default CHR has `admin` with no password. REST API works with basic auth `admin:` (empty password).
+
+4. **Create test routing table**:
+   ```
+   PUT /rest/routing/table {"name":"test-lazydns","fib":"true"}
+   ```
+
+5. **Run test suite** against the REST API.
+
+6. **Cleanup** — `docker compose down` destroys the VM.
+
+#### Test Cases (against real RouterOS)
+
+```
+test_ros_connectivity          — GET /rest/system/resource returns 200
+test_ros_list_routes           — GET /rest/ip/route returns array
+test_ros_add_route             — PUT /rest/ip/route adds static route
+test_ros_get_route_by_id       — GET /rest/ip/route/*ID returns route
+test_ros_update_route          — PATCH /rest/ip/route/*ID changes gateway
+test_ros_delete_route          — DELETE /rest/ip/route/*ID removes route
+test_ros_add_route_with_tag    — PUT with comment "lazydns:test:example.com"
+test_ros_filter_by_comment     — GET with ?comment filter returns tagged routes
+test_ros_batch_add_100_routes  — 100 concurrent PUTs, verify all created
+test_ros_batch_remove_all      — DELETE all tagged routes, verify clean
+test_ros_add_routing_table     — PUT /rest/routing/table creates custom table
+test_ros_route_in_custom_table — add route with routing-table=test-lazydns
+test_ros_sync_add_new          — reconcile desired vs empty → all added
+test_ros_sync_remove_stale     — reconcile empty desired vs actual → all removed
+test_ros_sync_update_gateway   — reconcile changed gateway → updated
+test_ros_sync_idempotent       — reconcile same state twice → no changes
+test_ros_ipv6_route            — PUT /rest/ipv6/route with IPv6 prefix
+```
+
+#### cargo-make Integration
+
+```toml
+# Makefile.toml additions
+
+[tasks.test-ros]
+description = "Integration tests against real RouterOS CHR (requires Docker)"
+script = '''
+docker compose -f tests/docker/ros-integration/docker-compose.yml up \
+    --build --abort-on-container-exit --exit-code-from test-runner
+docker compose -f tests/docker/ros-integration/docker-compose.yml down -v
+'''
+
+[tasks.test-ros-up]
+description = "Start RouterOS CHR for manual testing"
+script = '''
+docker compose -f tests/docker/ros-integration/docker-compose.yml up -d routeros
+echo "RouterOS booting... REST API at http://localhost:8080/rest/"
+echo "SSH: ssh -p 2222 admin@localhost"
+'''
+
+[tasks.test-ros-down]
+description = "Stop RouterOS CHR"
+script = "docker compose -f tests/docker/ros-integration/docker-compose.yml down -v"
+```
+
+#### Performance Considerations
+
+- CHR boot: ~45 seconds (QEMU without KVM on macOS). In Linux CI with KVM: ~15 seconds.
+- REST API latency: ~5-20ms per request over local Docker network.
+- Batch of 100 routes: ~2-5 seconds with concurrency=8.
+- Total test suite target: < 120 seconds including boot.
+
+#### CI Gating
+
+Not all CI environments support nested virtualization (QEMU in Docker). Gate CHR tests:
+
+- **GitHub Actions**: works on `ubuntu-latest` with `--privileged` flag (KVM available).
+- **macOS**: works but slower (QEMU without KVM).
+- **Feature flag**: `cargo make test-ros` is a separate target, not part of `cargo make test`. Run in CI only when `ros` module changes.
+
+#### Files
+
+```
+tests/docker/ros-integration/
+├── docker-compose.yml          # CHR + test runner
+├── provision.sh                # Wait for boot, enable REST, create test table
+├── run-tests.sh                # Execute test cases via curl or Rust binary
+└── Dockerfile                  # Test runner (Alpine + curl + jq, or Rust test binary)
+```
+
 ## Key Design Decisions
 
 1. **Own REST client, not an existing crate** — no mature REST API crate exists; socket API crates use the wrong protocol. Our needs are narrow (routes + tables only), so a focused implementation is cleaner than a generic wrapper.
