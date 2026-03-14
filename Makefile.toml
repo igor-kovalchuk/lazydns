@@ -1,0 +1,260 @@
+# lazydns build configuration (cargo-make)
+#
+# Usage:
+#   cargo make build              # debug build
+#   cargo make release            # optimized release build
+#   cargo make test               # all tests (unit + integration)
+#   cargo make check              # lint + fmt
+#   cargo make routeros           # RouterOS images (arm64 + amd64)
+#   cargo make test-docker        # Docker integration tests
+#
+# Install: cargo install cargo-make
+
+[config]
+default_to_workspace = false
+
+[env]
+DOCKER_HOST = { value = "unix://${HOME}/.docker/run/docker.sock", condition = { files_exist = ["${HOME}/.docker/run/docker.sock"] } }
+
+# ── Build ────────────────────────────────────────────────────────────
+
+[tasks.build]
+description = "Debug build"
+command = "cargo"
+args = ["build"]
+
+[tasks.release]
+description = "Optimized release build"
+command = "cargo"
+args = ["build", "--release"]
+
+[tasks.minimal]
+description = "Size-optimized build (panic=abort, opt-level=z)"
+command = "cargo"
+args = ["build", "--profile", "minimal"]
+
+[tasks.clean]
+description = "Clean build artifacts"
+command = "cargo"
+args = ["clean"]
+
+[tasks.ver]
+description = "Print version"
+script = '''
+echo "lazydns $(cargo pkgid | cut -d# -f2 | cut -d: -f2)"
+'''
+
+# ── Code Quality ─────────────────────────────────────────────────────
+
+[tasks.lint]
+description = "Run clippy (all-features + no-default-features)"
+script = '''
+cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --all-targets --no-default-features -- -D warnings
+'''
+
+[tasks.fmt]
+description = "Format code"
+command = "cargo"
+args = ["fmt", "--all"]
+
+[tasks.check]
+description = "Lint + format"
+dependencies = ["lint", "fmt"]
+
+[tasks.doc]
+description = "Generate documentation"
+command = "cargo"
+args = ["doc", "--no-deps", "--package", "lazydns"]
+
+# ── Testing ──────────────────────────────────────────────────────────
+
+[tasks.test-unit]
+description = "Unit tests (all-features + no-default-features)"
+script = '''
+cargo test --all-features --lib --bins
+cargo test --no-default-features --lib --bins
+'''
+
+[tasks.test-integration]
+description = "Integration tests (sequential)"
+script = '''
+cargo test --test integration_ratelimit -- --test-threads=1
+cargo test --test integration_cache -- --test-threads=1
+cargo test --test integration_doq -- --test-threads=1
+cargo test --test integration_ipset_nftset -- --test-threads=1
+cargo test --test integration_save_hook -- --test-threads=1
+cargo test --test integration_test -- --test-threads=1
+cargo test --test integration_tls_doh_dot -- --test-threads=1
+'''
+
+[tasks.test]
+description = "All tests (unit + integration)"
+dependencies = ["test-unit", "test-integration"]
+
+[tasks.cov]
+description = "Code coverage"
+command = "cargo"
+args = ["llvm-cov", "test", "-q", "--all-features"]
+
+# ── WebUI ────────────────────────────────────────────────────────────
+
+[tasks.webui-install]
+description = "Install WebUI dependencies"
+cwd = "webui"
+command = "npm"
+args = ["ci", "--silent"]
+condition = { files_exist = ["webui/package.json"] }
+
+[tasks.webui]
+description = "Build WebUI assets"
+dependencies = ["webui-install"]
+cwd = "webui"
+command = "npm"
+args = ["run", "build"]
+condition = { files_not_exist = ["webui/dist/index.html"] }
+
+[tasks.webui-clean]
+description = "Remove WebUI build artifacts"
+script = "rm -rf webui/dist webui/node_modules"
+
+# ── Cross-Compilation ────────────────────────────────────────────────
+
+[tasks.cross-arm64]
+description = "Cross-compile for arm64 (aarch64-unknown-linux-musl)"
+dependencies = ["webui"]
+command = "cross"
+args = ["build", "--target", "aarch64-unknown-linux-musl", "--profile", "minimal", "--all-features"]
+
+[tasks.cross-amd64]
+description = "Cross-compile for amd64 (x86_64-unknown-linux-musl)"
+dependencies = ["webui"]
+command = "cross"
+args = ["build", "--target", "x86_64-unknown-linux-musl", "--profile", "minimal", "--all-features"]
+
+[tasks.cross-arm64-test]
+description = "Cross-compile for arm64 (minimal features, for testing)"
+command = "cross"
+args = ["build", "--target", "aarch64-unknown-linux-musl", "--profile", "minimal", "--no-default-features", "--features", "log"]
+
+[tasks.cross-amd64-test]
+description = "Cross-compile for amd64 (minimal features, for testing)"
+command = "cross"
+args = ["build", "--target", "x86_64-unknown-linux-musl", "--profile", "minimal", "--no-default-features", "--features", "log"]
+
+# ── RouterOS Images ──────────────────────────────────────────────────
+
+[tasks.routeros-arm64]
+description = "Build RouterOS image for RB5009 (arm64)"
+dependencies = ["cross-arm64"]
+script = '''
+cp target/aarch64-unknown-linux-musl/minimal/lazydns routeros/lazydns
+docker build -t lazydns:routeros-arm64 routeros/
+docker save lazydns:routeros-arm64 > routeros/lazydns-routeros-arm64.tar
+docker rmi lazydns:routeros-arm64 >/dev/null 2>&1 || true
+rm -f routeros/lazydns
+echo "Built routeros/lazydns-routeros-arm64.tar ($(du -h routeros/lazydns-routeros-arm64.tar | cut -f1))"
+'''
+
+[tasks.routeros-amd64]
+description = "Build RouterOS image for CHR (x86_64)"
+dependencies = ["cross-amd64"]
+script = '''
+cp target/x86_64-unknown-linux-musl/minimal/lazydns routeros/lazydns
+docker build -t lazydns:routeros-amd64 routeros/
+docker save lazydns:routeros-amd64 > routeros/lazydns-routeros-amd64.tar
+docker rmi lazydns:routeros-amd64 >/dev/null 2>&1 || true
+rm -f routeros/lazydns
+echo "Built routeros/lazydns-routeros-amd64.tar ($(du -h routeros/lazydns-routeros-amd64.tar | cut -f1))"
+'''
+
+[tasks.routeros]
+description = "Build RouterOS images for both architectures"
+dependencies = ["routeros-arm64", "routeros-amd64"]
+script = '''
+echo ""
+echo "Upload .tar and config.yaml to your RouterOS device:"
+echo "  scp routeros/lazydns-routeros-arm64.tar admin@<router>:/disk1/"
+echo "  scp routeros/config.yaml admin@<router>:/disk1/lazydns/config/config.yaml"
+'''
+
+# ── Docker Integration Tests ─────────────────────────────────────────
+
+[tasks.test-docker-build]
+description = "Build lazydns binary for Docker integration tests"
+script = '''
+ARCH=$(uname -m)
+case "$ARCH" in
+    x86_64)        TARGET="x86_64-unknown-linux-musl" ;;
+    aarch64|arm64) TARGET="aarch64-unknown-linux-musl" ;;
+    *)             echo "Unsupported: $ARCH"; exit 1 ;;
+esac
+cross build --target "$TARGET" --profile minimal --no-default-features --features log
+cp "target/$TARGET/minimal/lazydns" tests/docker/lazydns/lazydns
+'''
+
+[tasks.test-docker-run]
+description = "Run Docker integration test containers"
+dependencies = ["test-docker-build"]
+script = '''
+docker compose -f tests/docker/docker-compose.yml up \
+    --build --abort-on-container-exit --exit-code-from test-runner
+'''
+
+[tasks.test-docker-cleanup]
+description = "Clean up Docker test containers"
+script = '''
+docker compose -f tests/docker/docker-compose.yml down -v --remove-orphans 2>/dev/null || true
+rm -f tests/docker/lazydns/lazydns
+'''
+
+[tasks.test-docker]
+description = "Docker integration tests (build + run + cleanup)"
+dependencies = ["test-docker-run"]
+run_task = "test-docker-cleanup"
+
+# ── Legacy Cross-Build (wraps scripts/cross_build.sh) ────────────────
+
+[tasks.build-for]
+description = "Cross-build for a platform (PLATFORM=linux/arm64 EXTRA='--features full')"
+script = '''
+if [ -z "${PLATFORM:-}" ]; then
+    echo "Usage: cargo make build-for PLATFORM=linux/arm64 [EXTRA='--all-features']"
+    exit 1
+fi
+sh scripts/cross_build.sh "$PLATFORM" ${EXTRA:-}
+'''
+
+[tasks.build-all]
+description = "Cross-build for all primary platforms"
+script = '''
+sh scripts/cross_build.sh "linux/amd64"
+sh scripts/cross_build.sh "linux/arm/v7"
+sh scripts/cross_build.sh "linux/arm64"
+'''
+
+# ── Docker Local Image ───────────────────────────────────────────────
+
+[tasks.local]
+description = "Build local Docker image (PLATFORM=linux/arm/v7)"
+dependencies = ["build-for"]
+script = '''
+PLATFORM="${PLATFORM:-linux/arm/v7}"
+echo "Building Docker image for $PLATFORM"
+docker buildx build --platform "$PLATFORM" \
+    -f docker/Dockerfile.local.scratch \
+    -t lazywalker/lazydns:local .
+docker save lazywalker/lazydns:local > lazydns.tar
+'''
+
+# ── Man Pages ────────────────────────────────────────────────────────
+
+[tasks.man]
+description = "Generate man pages from markdown (requires pandoc)"
+script = '''
+echo "Generating man pages from docs/man/*.md"
+for f in docs/man/*.md; do
+    out="${f%.md}"
+    pandoc -s -t man "$f" -o "$out" && gzip -f "$out"
+done
+'''

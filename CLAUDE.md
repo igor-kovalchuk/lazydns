@@ -8,16 +8,20 @@ LazyDNS is a lightweight, fast DNS server/forwarder written in Rust (2024 editio
 
 ## Build Commands
 
+Uses [cargo-make](https://github.com/sagiegurari/cargo-make) (`cargo install cargo-make`). The legacy `Makefile` is kept for `make` compatibility but `Makefile.toml` is the source of truth.
+
 ```bash
-make all              # Debug build
-make release          # Optimized release build (LTO enabled)
-make minimal          # Minimal profile (panic=abort, opt-level=z)
-make lint             # Clippy with --all-features AND --no-default-features
-make fmt              # cargo fmt --all
-make check            # lint + fmt
-make test             # Unit tests + integration tests (see below)
-make cov              # Code coverage via cargo llvm-cov
-make doc              # Generate docs for lazydns package
+cargo make build              # Debug build
+cargo make release            # Optimized release build (LTO enabled)
+cargo make minimal            # Minimal profile (panic=abort, opt-level=z)
+cargo make lint               # Clippy with --all-features AND --no-default-features
+cargo make fmt                # cargo fmt --all
+cargo make check              # lint + fmt (dependency graph: lint → fmt)
+cargo make test               # All tests (unit + integration)
+cargo make cov                # Code coverage via cargo llvm-cov
+cargo make doc                # Generate docs for lazydns package
+cargo make webui              # Build WebUI assets (skips if webui/dist exists)
+cargo make --list-all-steps   # List all available tasks
 ```
 
 ## Testing
@@ -134,9 +138,9 @@ make local PLATFORM=linux/arm/v7  # Build + Docker image
 ## RouterOS Container Images
 
 ```bash
-make routeros           # both arm64 + amd64 (all features + embedded web UI)
-make routeros-arm64     # RB5009
-make routeros-amd64     # CHR
+cargo make routeros           # both arm64 + amd64 (all features + embedded web UI)
+cargo make routeros-arm64     # RB5009
+cargo make routeros-amd64     # CHR
 ```
 
 See `routeros/README.md` for deployment guide.
@@ -144,5 +148,5 @@ See `routeros/README.md` for deployment guide.
 ## Docker Integration Tests
 
 ```bash
-make test-docker   # 3-container test: CoreDNS upstream + lazydns + dig test runner
+cargo make test-docker   # 3-container test: CoreDNS upstream + lazydns + dig test runner
 ```

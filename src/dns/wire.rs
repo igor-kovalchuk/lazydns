@@ -388,7 +388,10 @@ fn convert_to_hickory_record(rr: &ResourceRecord) -> Result<Option<hickory_proto
             let target_name = Name::from_utf8(target)
                 .map_err(|e| Error::DnsProtocol(format!("Invalid SRV target: {}", e)))?;
             HickoryRData::SRV(hickory_proto::rr::rdata::SRV::new(
-                *priority, *weight, *port, target_name,
+                *priority,
+                *weight,
+                *port,
+                target_name,
             ))
         }
         crate::dns::RData::CAA { flags, tag, value } => {

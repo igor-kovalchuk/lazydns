@@ -329,7 +329,8 @@ fn parse_sequence_steps(builder: &PluginBuilder, sequence: &[Value]) -> Result<V
                         }
                         Err(e) => {
                             return Err(Error::Config(format!(
-                                "Failed to resolve exec step in sequence: {}", e
+                                "Failed to resolve exec step in sequence: {}",
+                                e
                             )));
                         }
                     }

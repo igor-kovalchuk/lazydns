@@ -994,33 +994,33 @@ impl Plugin for CachePlugin {
                         if entry.original_ttl == 0 {
                             false
                         } else {
-                        // Use original_ttl for percentage calculation to properly detect the 5% threshold
-                        let ttl_percentage = remaining_ttl as f32 / entry.original_ttl as f32;
-                        let threshold = self.lazycache_threshold;
+                            // Use original_ttl for percentage calculation to properly detect the 5% threshold
+                            let ttl_percentage = remaining_ttl as f32 / entry.original_ttl as f32;
+                            let threshold = self.lazycache_threshold;
 
-                        debug!(
-                            "LazyCache check: {}, original_ttl: {}s, remaining: {}s, percentage: {:.2}%, threshold: {:.2}%",
-                            key,
-                            entry.original_ttl,
-                            remaining_ttl,
-                            ttl_percentage * 100.0,
-                            threshold * 100.0
-                        );
-
-                        if ttl_percentage <= threshold {
-                            // Lazycache: Entry needs refresh
                             debug!(
-                                "LazyCache threshold REACHED for {}: {:.2}% TTL remaining (< {:.2}%), triggering refresh",
+                                "LazyCache check: {}, original_ttl: {}s, remaining: {}s, percentage: {:.2}%, threshold: {:.2}%",
                                 key,
+                                entry.original_ttl,
+                                remaining_ttl,
                                 ttl_percentage * 100.0,
                                 threshold * 100.0
                             );
-                            // Record lazy refresh attempt
-                            self.lazycache_stats.record_refresh();
-                            true
-                        } else {
-                            false
-                        }
+
+                            if ttl_percentage <= threshold {
+                                // Lazycache: Entry needs refresh
+                                debug!(
+                                    "LazyCache threshold REACHED for {}: {:.2}% TTL remaining (< {:.2}%), triggering refresh",
+                                    key,
+                                    ttl_percentage * 100.0,
+                                    threshold * 100.0
+                                );
+                                // Record lazy refresh attempt
+                                self.lazycache_stats.record_refresh();
+                                true
+                            } else {
+                                false
+                            }
                         }
                     }
                 } else {
