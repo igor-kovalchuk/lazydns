@@ -10,8 +10,10 @@ Design and implement a Rust module for provisioning MikroTik RouterOS v7 routing
 - RouterOS REST API client with authentication and connection pooling
 - CRUD operations on static routes (`/ip/route`, `/ipv6/route`)
 - CRUD operations on routing tables (`/routing/table`)
-- Batch operations: apply multiple route changes atomically (add/update/remove in one call)
-- Query routes by CIDR prefix, routing table, gateway, comment pattern
+- Batch operations: apply multiple route changes concurrently (add/update/remove)
+- Structured comment tags (`lazydns:<scope>:<key>`) for route ownership and identification
+- Fetch routes by scope pattern, comment prefix, or CIDR containment
+- Reconciliation engine: diff desired state vs actual state, produce a sync plan
 - Type-safe route representation with algebraic types (sum types for gateways, route operations)
 - Designed for performance: concurrent requests, connection reuse, minimal allocations
 

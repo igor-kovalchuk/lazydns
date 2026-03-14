@@ -108,6 +108,54 @@ pub struct RouteUpdate {
     pub routing_table: Option<String>,
 }
 
+/// Structured comment tag for route ownership and synchronization.
+///
+/// Encoded in the route's comment field as: `lazydns:<scope>:<key>`
+///
+/// Examples:
+///   "lazydns:vpn-split:netflix.com"        — route created by vpn-split rule for netflix.com
+///   "lazydns:geo-routing:AS13335"          — route for Cloudflare's AS
+///   "lazydns:vpn-split:10.0.0.0/8"        — static CIDR route from a rule
+///
+/// The tag serves as the identity for sync: two routes with the same
+/// (scope, key, dst_address) are considered the same logical route.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RouteTag {
+    /// Namespace/rule that owns this route (e.g., "vpn-split", "geo-routing")
+    pub scope: String,
+    /// Domain, ASN, CIDR, or other identifier that caused this route
+    pub key: String,
+}
+
+impl RouteTag {
+    pub fn new(scope: impl Into<String>, key: impl Into<String>) -> Self {
+        Self { scope: scope.into(), key: key.into() }
+    }
+
+    /// Encode to RouterOS comment string: "lazydns:<scope>:<key>"
+    pub fn to_comment(&self) -> String {
+        format!("lazydns:{}:{}", self.scope, self.key)
+    }
+
+    /// Parse from RouterOS comment string. Returns None if not a lazydns tag.
+    pub fn from_comment(comment: &str) -> Option<Self> {
+        let rest = comment.strip_prefix("lazydns:")?;
+        let (scope, key) = rest.split_once(':')?;
+        Some(Self { scope: scope.to_string(), key: key.to_string() })
+    }
+
+    /// Check if a comment belongs to a given scope (pattern match).
+    /// Supports exact match ("vpn-split") and glob ("vpn-*").
+    pub fn matches_scope(comment: &str, scope_pattern: &str) -> bool {
+        let Some(tag) = Self::from_comment(comment) else { return false };
+        if scope_pattern.ends_with('*') {
+            tag.scope.starts_with(scope_pattern.trim_end_matches('*'))
+        } else {
+            tag.scope == scope_pattern
+        }
+    }
+}
+
 /// Filter for querying routes
 #[derive(Debug, Clone, Default)]
 pub struct RouteFilter {
@@ -119,8 +167,10 @@ pub struct RouteFilter {
     pub routing_table: Option<String>,
     /// Filter by gateway (string match)
     pub gateway: Option<String>,
-    /// Filter by comment prefix (e.g., "lazydns:")
+    /// Filter by comment prefix (e.g., "lazydns:" or "lazydns:vpn-split:")
     pub comment_prefix: Option<String>,
+    /// Filter by scope pattern (e.g., "vpn-split" or "vpn-*")
+    pub scope_pattern: Option<String>,
     /// Only static routes (exclude dynamic/connected)
     pub static_only: bool,
 }
@@ -298,10 +348,12 @@ src/ros/
 ├── mod.rs              # pub mod + re-exports
 ├── client.rs           # RosClient, RosConfig, HTTP plumbing
 ├── types.rs            # Route, Gateway, RoutingTable, RouteOp, ResourceId, RouteUpdate
+├── tag.rs              # RouteTag — structured comment encoding/parsing/matching
 ├── error.rs            # RosError enum
 ├── route.rs            # impl RouteManager for RosClient
 ├── table.rs            # impl TableManager for RosClient
 ├── filter.rs           # RouteFilter, client-side matching
+├── sync.rs             # DesiredRoute, SyncPlan, Reconciler
 └── serde_helpers.rs    # RouterOS JSON ↔ Rust type conversions
                         # (all values are strings in RouterOS JSON)
 ```
@@ -326,6 +378,148 @@ fn bool_from_string<'de, D>(d: D) -> Result<bool, D::Error>
 // Deserialize numeric strings as u8
 fn u8_from_string<'de, D>(d: D) -> Result<u8, D::Error> { ... }
 ```
+
+### Route Synchronization
+
+The sync layer reconciles the desired state (from lazydns rules) against the actual state (on the router). The comment tag is the primary key for matching.
+
+#### Sync Types
+
+```rust
+/// Desired route state — what lazydns wants on the router.
+/// No ResourceId (we don't know the router's internal ID until we fetch).
+#[derive(Debug, Clone)]
+pub struct DesiredRoute {
+    pub dst_address: IpNet,
+    pub gateway: Gateway,
+    pub routing_table: String,
+    pub distance: u8,
+    pub tag: RouteTag,
+}
+
+/// Computed sync plan — the diff between desired and actual.
+#[derive(Debug)]
+pub struct SyncPlan {
+    /// Routes to add (exist in desired but not on router)
+    pub to_add: Vec<DesiredRoute>,
+    /// Routes to update (exist on both but differ in gateway/distance/table)
+    pub to_update: Vec<(ResourceId, RouteUpdate)>,
+    /// Routes to remove (exist on router but not in desired set)
+    pub to_remove: Vec<ResourceId>,
+    /// Routes already in sync (no action needed)
+    pub unchanged: usize,
+}
+
+impl SyncPlan {
+    /// Convert the plan into a batch of RouteOps for apply_batch().
+    pub fn into_ops(self) -> Vec<RouteOp> { /* ... */ }
+
+    /// True if no changes are needed.
+    pub fn is_empty(&self) -> bool {
+        self.to_add.is_empty() && self.to_update.is_empty() && self.to_remove.is_empty()
+    }
+}
+```
+
+#### Reconciler
+
+```rust
+/// Computes the diff between desired routes and actual routes on the router.
+///
+/// Matching logic:
+/// - Two routes are "the same" if they share (tag.scope, tag.key, dst_address)
+/// - If gateway, distance, or table differ → update
+/// - Desired routes without a match on the router → add
+/// - Router routes (within the scope) without a match in desired → remove
+pub struct Reconciler;
+
+impl Reconciler {
+    /// Compute a sync plan for a given scope.
+    ///
+    /// # Arguments
+    /// - `desired`: the routes lazydns wants on the router
+    /// - `actual`: routes currently on the router (fetched with scope filter)
+    pub fn plan(desired: &[DesiredRoute], actual: &[Route]) -> SyncPlan {
+        // 1. Index actual routes by (scope, key, dst_address)
+        // 2. For each desired route, find match in actual:
+        //    - Found + same gateway/distance → unchanged
+        //    - Found + different → to_update
+        //    - Not found → to_add
+        // 3. Actual routes with no match in desired → to_remove
+    }
+}
+```
+
+#### Sync Flow
+
+```
+┌──────────────┐
+│ lazydns rule  │ resolves DNS, produces desired routes
+│ (plugin)      │ e.g., "*.netflix.com → table:streaming gw:10.0.0.1"
+└──────┬───────┘
+       │ Vec<DesiredRoute>
+       ▼
+┌──────────────┐
+│ Reconciler   │ compares desired vs actual
+│              │
+│ actual = RouteManager::list(         ◄── fetch from router
+│   filter: { scope: "streaming" }     │   GET /rest/ip/route?comment=lazydns:streaming:*
+│ )                                    │
+│                                      │
+│ plan = Reconciler::plan(desired, actual)
+└──────┬───────┘
+       │ SyncPlan
+       ▼
+┌──────────────┐
+│ RouteManager │ applies the diff
+│ ::apply_batch│ removes → updates → adds
+└──────────────┘
+```
+
+#### Identity & Conflict Resolution
+
+Routes are identified by the tuple `(scope, key, dst_address)`:
+
+```
+Comment: "lazydns:vpn-split:netflix.com"   dst: 23.246.0.0/18   gw: 10.0.0.1
+Comment: "lazydns:vpn-split:netflix.com"   dst: 198.38.96.0/19  gw: 10.0.0.1
+Comment: "lazydns:vpn-split:youtube.com"   dst: 216.58.0.0/16   gw: 10.0.0.1
+```
+
+One domain (key) can produce multiple routes (different dst_address). The scope groups all routes from one lazydns rule. Fetching all routes for a scope: `list(filter: { scope_pattern: "vpn-split" })` returns only lazydns-managed routes for that rule.
+
+#### Pattern-Based Fetch
+
+The `RouteManager::list` method supports scope-pattern filtering:
+
+```rust
+// Fetch all routes owned by the "vpn-split" rule
+let routes = client.list(&RouteFilter {
+    scope_pattern: Some("vpn-split".into()),
+    ..Default::default()
+}).await?;
+
+// Fetch all lazydns-managed routes (any scope)
+let all = client.list(&RouteFilter {
+    comment_prefix: Some("lazydns:".into()),
+    ..Default::default()
+}).await?;
+
+// Fetch routes for a specific domain within a scope
+let netflix = client.list(&RouteFilter {
+    comment_prefix: Some("lazydns:vpn-split:netflix.com".into()),
+    ..Default::default()
+}).await?;
+
+// Fetch all routes within a CIDR, owned by any lazydns rule
+let subnet = client.list(&RouteFilter {
+    within: Some("10.0.0.0/8".parse().unwrap()),
+    comment_prefix: Some("lazydns:".into()),
+    ..Default::default()
+}).await?;
+```
+
+Server-side filter: `GET /rest/ip/route` with `?comment=lazydns:vpn-split:*` (if RouterOS supports glob — otherwise fetch all `lazydns:*` and filter client-side).
 
 ### Feature Gating
 
@@ -368,4 +562,8 @@ The plugin would use `RouteManager` to add/remove routes based on DNS query resu
 
 5. **String-based serde** — RouterOS JSON uses strings for everything. Custom deserializers handle the conversion cleanly.
 
-6. **Comment-based ownership** — routes managed by lazydns are tagged with a comment prefix (e.g., `lazydns:`). This allows safe cleanup without touching manually-created routes.
+6. **Structured comment tags** — routes are tagged with `lazydns:<scope>:<key>` in the comment field. The `(scope, key, dst_address)` tuple is the unique identity for sync. Scope groups routes by rule, key identifies the trigger (domain, ASN, etc.). This enables pattern-based fetch (`scope_pattern: "vpn-*"`) and safe reconciliation without touching manually-created routes.
+
+7. **Reconciler as pure function** — `Reconciler::plan()` takes desired + actual and returns a `SyncPlan` with no side effects. The caller decides whether to apply it. This makes sync logic testable without any HTTP/router interaction.
+
+8. **One domain → many routes** — a single DNS domain (key) can resolve to multiple IPs, producing multiple routes with the same tag but different `dst_address`. The sync layer handles this correctly by using the full `(scope, key, dst_address)` tuple as identity.
