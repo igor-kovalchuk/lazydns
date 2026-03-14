@@ -16,6 +16,7 @@ Design and implement a Rust module for provisioning MikroTik RouterOS v7 routing
 - Reconciliation engine: diff desired state vs actual state, produce a sync plan
 - Type-safe route representation with algebraic types (sum types for gateways, route operations)
 - Designed for performance: concurrent requests, connection reuse, minimal allocations
+- Defensive safety: configurable table protection to prevent mutations to critical routing tables (default: `main`)
 
 **Out of scope (future work):**
 - Address lists (`/ip/firewall/address-list`) — existing `ros_addrlist` plugin handles this
@@ -48,7 +49,7 @@ Route
 ├── disabled: bool
 └── id: Option<RouteId>         (RouterOS internal `.id`, present for existing routes)
 
-Gateway = Address(IpAddr) | Interface(String) | Blackhole | Unreachable
+Gateway = Address(IpAddr) | Interface(String) | AddressWithHint { address: IpAddr, hint: String } | Blackhole | Unreachable | Prohibit
 
 RouteOp = Add(Route) | Update(RouteId, RouteUpdate) | Remove(RouteId)
 
@@ -86,15 +87,31 @@ trait TableManager {
 ### Performance
 
 - `reqwest::Client` with connection pooling (reuse TCP/TLS connections to router)
-- Batch operations execute route adds/removes concurrently via `futures::join_all`
+- Batch operations execute route adds/removes concurrently via `futures::stream::buffer_unordered`
 - Minimize serde allocations: use `#[serde(skip_serializing_if = "Option::is_none")]`
 - Response streaming for large route tables (RouterOS can have thousands of routes)
-- Rate limiting to avoid overwhelming router CPU
+- Bounded concurrency to avoid overwhelming router CPU (configurable, default: 8)
+
+### Resilience
+
+- Retry transient failures (5xx, timeout, connection reset) with exponential backoff
+- Default: 2 retries, 100ms initial backoff (100ms → 200ms → 400ms)
+- No retry on 4xx client errors (bad request, unauthorized, not found)
+- `BatchResult` tracks `total_retries` for observability
+
+### Safety: Main Table Protection
+
+- `protected_tables` config field (default: `["main"]`) prevents any mutation to listed tables
+- Enforced at client level before HTTP requests — covers add, update, remove, batch, and sync
+- `RosError::ProtectedTable` returned for rejected operations
+- Batch ops fail entirely if any operation targets a protected table (no partial apply)
+- Read operations (list, get) are not restricted
+- Can be disabled with `protected_tables: []` for advanced use cases
 
 ### Error Handling
 
 - RouterOS returns HTTP 400 with JSON error body for invalid requests
-- Map RouterOS-specific errors to typed enum variants
+- Map RouterOS-specific errors to typed enum variants (incl. `ProtectedTable` for safety guard)
 - Batch operations return per-operation results (partial success possible)
 
 ## Module Location
@@ -102,14 +119,20 @@ trait TableManager {
 `src/ros/` as a new top-level module (not inside plugins — this is infrastructure):
 ```
 src/ros/
-├── mod.rs          # Module root, re-exports
-├── client.rs       # REST API client (auth, HTTP, connection pool)
-├── types.rs        # Route, Gateway, RoutingTable, RouteOp, etc.
-├── route.rs        # RouteManager implementation
-├── table.rs        # TableManager implementation
-├── error.rs        # ROS-specific error types
-└── filter.rs       # RouteFilter, CIDR matching logic
+├── mod.rs              # Module root, re-exports
+├── client.rs           # REST API client (auth, HTTP, connection pool, retry logic)
+├── types.rs            # Route, Gateway, RoutingTable, RouteOp, BatchResult (core types)
+├── tag.rs              # RouteTag — structured comment encoding/parsing/matching
+├── route.rs            # RouteManager implementation
+├── table.rs            # TableManager implementation
+├── error.rs            # ROS-specific error types (incl. is_transient())
+├── filter.rs           # RouteFilter, client-side matching logic
+├── sync.rs             # DesiredRoute, SyncPlan, Reconciler (sync-layer types)
+└── serde_helpers.rs    # RouterOS JSON string ↔ Rust type conversions
 ```
+
+Feature gated: `ros = ["dep:reqwest"]` — explicitly pulls in reqwest so the module
+compiles even with `--no-default-features --features ros`.
 
 ## Verification
 
@@ -119,6 +142,7 @@ src/ros/
 - RouteFilter client-side CIDR matching
 - Reconciler::plan() with various desired/actual combinations
 - Serde roundtrip for all types
+- Table protection: add/update/remove/batch blocked for protected tables, reads allowed
 
 ### Integration Tests with Real RouterOS CHR
 MikroTik CHR runs for free in QEMU. Use [EvilFreelancer/docker-routeros](https://github.com/EvilFreelancer/docker-routeros) to run CHR inside Docker.
@@ -137,6 +161,11 @@ Test cases against real RouterOS:
 - Sync: reconcile desired vs actual (add/update/remove/idempotent)
 - IPv6: add and list IPv6 routes
 - Error handling: duplicate route, invalid gateway, non-existent ID
+- TLS: connect via HTTPS with self-signed cert (accept_invalid_certs=true/false)
+- Server-side filtering: validate what query params RouterOS actually supports
+- Retry: verify transient error retry with exponential backoff
+- Table protection: add/update/remove to "main" blocked by default, batch rejected entirely,
+  reads still allowed, configurable via `protected_tables`
 
 ### Performance Tests (10K routes)
 - Add 10,000 routes in batches with concurrency=16

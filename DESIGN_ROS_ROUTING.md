@@ -256,6 +256,23 @@ pub enum RosError {
 
     #[error("timeout after {0:?}")]
     Timeout(std::time::Duration),
+
+    #[error("operation rejected: routing table \"{0}\" is protected")]
+    ProtectedTable(String),
+}
+
+impl RosError {
+    /// Whether this error is transient and the request should be retried.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            RosError::Http(e) => {
+                e.is_timeout() || e.is_connect()
+                    || e.status().is_some_and(|s| s.is_server_error())
+            }
+            RosError::Timeout(_) | RosError::Connection(_) => true,
+            _ => false,
+        }
+    }
 }
 ```
 
@@ -291,6 +308,11 @@ pub struct RosConfig {
     pub timeout: Duration,           // default: 10s
     pub pool_size: usize,            // default: 4
     pub concurrency: usize,         // max concurrent batch requests, default: 8
+    pub retries: u32,               // max retry attempts for transient errors, default: 2
+    pub retry_backoff: Duration,    // initial backoff between retries, default: 100ms
+                                     // doubles each attempt: 100ms → 200ms → 400ms
+    pub protected_tables: Vec<String>, // tables that must never be mutated, default: ["main"]
+                                     // see "Main Table Protection" section
 }
 ```
 
@@ -317,12 +339,130 @@ apply_batch(ops: Vec<RouteOp>) → BatchResult
 
 Order: removes → updates → adds prevents conflicts when replacing routes (remove old, add new).
 
-### CIDR/Prefix Filtering
+### Retry & Backoff
 
-RouterOS REST API supports basic field equality filters (`?dst-address=10.0.0.0/8`) but not prefix containment queries ("all routes within 10.0.0.0/8"). For `within` filtering:
+Individual HTTP requests (used directly and within batch ops) retry on transient failures:
 
-1. Fetch all routes matching the table/comment filter (server-side)
-2. Client-side filter using `IpNet::contains()` or `IpNet::is_supernet_of()`
+- **Retryable**: HTTP 5xx, connection reset, timeout
+- **Not retryable**: HTTP 4xx (client error — bad request, not found, unauthorized)
+- **Strategy**: exponential backoff — `retry_backoff * 2^attempt` (default: 100ms → 200ms → 400ms)
+- **Max attempts**: `config.retries` (default: 2 retries = 3 total attempts)
+
+```rust
+async fn request_with_retry<T>(&self, f: impl Fn() -> Future<Output = Result<T, RosError>>) -> Result<T, RosError> {
+    let mut last_err = None;
+    for attempt in 0..=self.config.retries {
+        if attempt > 0 {
+            let delay = self.config.retry_backoff * 2u32.pow(attempt - 1);
+            tokio::time::sleep(delay).await;
+        }
+        match f().await {
+            Ok(v) => return Ok(v),
+            Err(e) if e.is_transient() => { last_err = Some(e); }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last_err.unwrap())
+}
+```
+
+`BatchResult` tracks retries per operation for observability:
+
+```rust
+#[derive(Debug)]
+pub struct BatchResult {
+    pub succeeded: usize,
+    pub failed: Vec<(RouteOp, RosError)>,
+    pub total_retries: usize,          // sum of retries across all ops
+}
+```
+
+### Main Table Protection
+
+**Problem:** A misconfigured rule or bug in the sync engine could inject routes into the `main`
+routing table, potentially blackholing traffic or creating routing loops on the router. The `main`
+table carries the router's default gateway and critical infrastructure routes — corrupting it
+can make the router (and everything behind it) unreachable.
+
+**Solution:** A `protected_tables` config field (default: `["main"]`) that makes it impossible
+for the client to add, update, or remove routes in the listed tables. This is enforced at the
+`RosClient` level — before any HTTP request is made — so it cannot be bypassed by calling
+trait methods directly.
+
+```rust
+impl RosClient {
+    /// Returns Err(ProtectedTable) if the operation targets a protected table.
+    fn check_table_protection(&self, table: &str) -> Result<(), RosError> {
+        if self.config.protected_tables.iter().any(|t| t == table) {
+            return Err(RosError::ProtectedTable(table.to_string()));
+        }
+        Ok(())
+    }
+}
+```
+
+**Enforcement points** — every mutation path checks before executing:
+
+| Operation | Check |
+|-----------|-------|
+| `add(route)` | `check_table_protection(&route.routing_table)` |
+| `update(id, patch)` | If `patch.routing_table` is `Some(t)`, check `t`. Also fetch the existing route's table and check it (prevent updating a route that's already in a protected table). |
+| `remove(id)` | Fetch the route first, check its `routing_table` |
+| `apply_batch(ops)` | Check each op; reject the entire batch if any op targets a protected table (fail-fast, not partial) |
+| `SyncPlan::into_ops()` | Reconciler validates desired routes' tables before generating ops |
+
+**Batch behavior:** If any operation in a batch targets a protected table, the entire batch is
+rejected with `RosError::ProtectedTable`. This is intentional — partial application of a sync
+plan would leave the router in an inconsistent state. Fix the config, not the batch.
+
+**Config examples:**
+
+```yaml
+# Default — protect main table (recommended for all deployments)
+ros:
+  protected_tables: ["main"]
+
+# Protect multiple tables
+ros:
+  protected_tables: ["main", "production"]
+
+# Explicitly allow main table mutations (dangerous — use only if you know what you're doing)
+ros:
+  protected_tables: []
+```
+
+**Read operations are not restricted** — `list()` and `get()` work on all tables, including
+protected ones. Protection only applies to mutations (add/update/remove). This allows monitoring
+and auditing routes in any table.
+
+**Logging:** Every rejected operation logs at `warn!` level with the table name and operation
+type, so misconfigurations are immediately visible.
+
+### Filtering: Server-Side vs Client-Side
+
+RouterOS REST API supports exact field equality filters (`?dst-address=10.0.0.0/8`) but **not** glob, prefix, or containment queries. This means:
+
+- `?comment=lazydns:vpn-split:netflix.com` — works (exact match)
+- `?comment=lazydns:vpn-split:*` — **does NOT work** (no glob support)
+- Prefix containment ("all routes within 10.0.0.0/8") — not supported server-side
+
+**Strategy: fetch broadly, filter client-side.** For lazydns-managed routes:
+
+1. Fetch all static routes from the router (`GET /rest/ip/route`)
+2. Use `?.proplist=.id,dst-address,gateway,routing-table,distance,scope,comment,disabled,dynamic` to reduce payload
+3. Apply all `RouteFilter` predicates client-side
+
+This is acceptable because even 10K routes produce ~2MB of JSON, parseable in < 5s.
+
+**Early validation task:** During initial CHR integration, test whether RouterOS supports any prefix/regex filtering in query params. If it does, use server-side filtering to reduce payload for large route tables. Until validated, assume client-side only.
+
+#### RouteFilter Field Semantics
+
+`comment_prefix` and `scope_pattern` overlap intentionally — they operate at different abstraction levels:
+
+- **`comment_prefix`**: raw string prefix match on the comment field. Use for broad filtering (e.g., `"lazydns:"` matches all lazydns routes). This is the filter that _could_ be pushed server-side if RouterOS supports it.
+- **`scope_pattern`**: parses the comment as a `RouteTag`, then matches the scope component with glob support (e.g., `"vpn-*"` matches `"vpn-split"`, `"vpn-us"`). Implies `comment_prefix: "lazydns:"` — only meaningful for lazydns-tagged routes.
+- When both are set, both must match. Setting `scope_pattern` without `comment_prefix` automatically restricts to `lazydns:`-prefixed comments.
 
 ```rust
 fn matches_filter(route: &Route, filter: &RouteFilter) -> bool {
@@ -336,7 +476,16 @@ fn matches_filter(route: &Route, filter: &RouteFilter) -> bool {
             return false;
         }
     }
-    // ... other fields
+    if let Some(pattern) = &filter.scope_pattern {
+        if !route.comment.as_ref().is_some_and(|c| RouteTag::matches_scope(c, pattern)) {
+            return false;
+        }
+    }
+    if filter.static_only {
+        // Exclude dynamic/connected routes (RouterOS marks these with "dynamic": "true")
+        // This check uses a `dynamic` field not shown in Route — see serde_helpers.rs
+    }
+    // ... other fields (dst_address exact, routing_table, gateway)
     true
 }
 ```
@@ -346,14 +495,16 @@ fn matches_filter(route: &Route, filter: &RouteFilter) -> bool {
 ```
 src/ros/
 ├── mod.rs              # pub mod + re-exports
-├── client.rs           # RosClient, RosConfig, HTTP plumbing
-├── types.rs            # Route, Gateway, RoutingTable, RouteOp, ResourceId, RouteUpdate
+├── client.rs           # RosClient, RosConfig, HTTP plumbing, retry logic
+├── types.rs            # Route, Gateway, RoutingTable, RouteOp, ResourceId,
+│                       #   RouteUpdate, BatchResult (core domain types only)
 ├── tag.rs              # RouteTag — structured comment encoding/parsing/matching
-├── error.rs            # RosError enum
+├── error.rs            # RosError enum (incl. is_transient() for retry decisions)
 ├── route.rs            # impl RouteManager for RosClient
 ├── table.rs            # impl TableManager for RosClient
-├── filter.rs           # RouteFilter, client-side matching
-├── sync.rs             # DesiredRoute, SyncPlan, Reconciler
+├── filter.rs           # RouteFilter, client-side matching (matches_filter)
+├── sync.rs             # DesiredRoute, SyncPlan, Reconciler — sync-specific types
+│                       #   live here, not in types.rs (they depend on RouteTag + Route)
 └── serde_helpers.rs    # RouterOS JSON ↔ Rust type conversions
                         # (all values are strings in RouterOS JSON)
 ```
@@ -527,8 +678,13 @@ Gate behind a `ros` feature flag to avoid adding weight for users who don't need
 
 ```toml
 [features]
-ros = []  # no extra deps — uses reqwest already in the project
+ros = ["dep:reqwest"]  # explicitly depend on reqwest for REST API client
 ```
+
+**Note:** `reqwest` is used elsewhere (e.g., `doh`, `admin`), but those features may be disabled.
+The `ros` feature must explicitly pull in `reqwest` so that `--no-default-features --features ros`
+compiles. Use `dep:reqwest` syntax (Rust 1.60+) to avoid a `reqwest` feature flag name collision
+if reqwest is already an optional dependency.
 
 ### Integration with lazydns Plugin System
 
@@ -587,6 +743,7 @@ services:
       - /dev/net/tun
     ports:
       - "8080:80"      # HTTP (REST API)
+      - "8443:443"     # HTTPS (REST API, self-signed cert — for TLS tests)
       - "2222:22"      # SSH
     networks:
       ros-test:
@@ -658,6 +815,22 @@ test_ros_sync_remove_stale     — reconcile empty desired vs actual → all rem
 test_ros_sync_update_gateway   — reconcile changed gateway → updated
 test_ros_sync_idempotent       — reconcile same state twice → no changes
 test_ros_ipv6_route            — PUT /rest/ipv6/route with IPv6 prefix
+test_ros_tls_self_signed       — enable HTTPS on CHR, connect with accept_invalid_certs=true
+test_ros_tls_reject_invalid    — connect with accept_invalid_certs=false, expect error
+test_ros_filter_server_side    — test ?comment=exact query param, validate behavior
+test_ros_retry_on_timeout      — set timeout=1ms, verify retry then fail with Timeout
+test_ros_error_duplicate       — add same route twice, expect AlreadyExists
+test_ros_error_invalid_gw      — add route with invalid gateway, expect Api error
+test_ros_error_not_found       — DELETE non-existent *ID, expect NotFound
+test_ros_protect_main_add      — add route to "main" table, expect ProtectedTable error
+test_ros_protect_main_remove   — remove route from "main" table, expect ProtectedTable error
+test_ros_protect_main_update   — update route in "main" table, expect ProtectedTable error
+test_ros_protect_main_move_to  — update route moving it INTO "main", expect ProtectedTable
+test_ros_protect_batch_reject  — batch with one "main" op fails entire batch
+test_ros_protect_sync_reject   — sync plan targeting "main" table rejected before apply
+test_ros_protect_read_allowed  — list/get routes in "main" table succeeds (reads not blocked)
+test_ros_protect_custom_table  — add protected_tables=["main","prod"], both blocked
+test_ros_protect_disabled      — protected_tables=[], mutations to "main" succeed
 ```
 
 **Performance (10K routes):**
@@ -759,3 +932,5 @@ tests/docker/ros-integration/
 7. **Reconciler as pure function** — `Reconciler::plan()` takes desired + actual and returns a `SyncPlan` with no side effects. The caller decides whether to apply it. This makes sync logic testable without any HTTP/router interaction.
 
 8. **One domain → many routes** — a single DNS domain (key) can resolve to multiple IPs, producing multiple routes with the same tag but different `dst_address`. The sync layer handles this correctly by using the full `(scope, key, dst_address)` tuple as identity.
+
+9. **Main table protection by default** — `protected_tables: ["main"]` prevents any mutation to the main routing table. This is a defensive measure: a bug in sync logic or a misconfigured rule could inject routes that blackhole traffic or create loops. The protection is enforced at the client level before HTTP requests, applies to all mutation paths (add/update/remove/batch/sync), and fails the entire batch if any op targets a protected table. Can be explicitly disabled with `protected_tables: []` for users who need it.

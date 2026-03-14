@@ -148,7 +148,10 @@ full = [
     "admin",
     "metrics",
     "web-embed",
+    "ros",
 ]
+# RouterOS v7 routing provisioning module (REST API client)
+ros = []
 # Enable cron expression parsing for cron plugin
 cron = ["cronexpr", "time/local-offset", "time/parsing", "time/formatting"]
 # Enable structured logging with lazylog

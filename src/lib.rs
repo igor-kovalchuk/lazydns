@@ -47,6 +47,12 @@ pub mod utils;
 /// Supports YAML configuration files with validation.
 pub mod config;
 
+/// RouterOS v7 routing provisioning module
+///
+/// REST API client for managing static routes and routing tables on MikroTik routers.
+#[cfg(feature = "ros")]
+pub mod ros;
+
 /// Re-export logging types from lazylog
 #[cfg(feature = "log")]
 pub use lazylog::{FileLogConfig, LogConfig, RotationPeriod, RotationTrigger, init_logging};
