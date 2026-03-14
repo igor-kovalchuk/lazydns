@@ -22,19 +22,23 @@ Both images include all features: DNS forwarding, cache, DoT/DoH/DoQ, embedded w
 - Physical access to enable container mode (one-time setup)
 
 ### Build Host
-- Rust toolchain with [cross](https://github.com/cross-rs/cross) for cross-compilation
-- Docker (used by cross for cross-compilation and for image build)
+- [cargo-make](https://github.com/sagiegurari/cargo-make) — `cargo install cargo-make`
+- [cross](https://github.com/cross-rs/cross) — `cargo install cross` (requires Docker)
+- Node.js/npm — for building the WebUI assets
+- Docker daemon running
 
 ## Building
 
 ```bash
 # Build both architectures
-make routeros
+cargo make routeros
 
 # Or build a single architecture
-make routeros-arm64    # RB5009
-make routeros-amd64    # CHR
+cargo make routeros-arm64    # RB5009
+cargo make routeros-amd64    # CHR
 ```
+
+The task graph handles dependencies automatically: `routeros-arm64` depends on `cross-arm64` which depends on `webui`. No need to build steps manually.
 
 Output files appear in `routeros/`:
 - `lazydns-routeros-arm64.tar` — for RB5009 and other arm64 RouterOS devices

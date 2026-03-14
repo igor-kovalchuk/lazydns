@@ -6,22 +6,84 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 LazyDNS is a lightweight, fast DNS server/forwarder written in Rust (2024 edition), inspired by [mosdns](https://github.com/IrineSistiana/mosdns). It supports UDP/TCP/DoT/DoH/DoQ protocols with a plugin-based query processing pipeline.
 
-## Build Commands
+## Build System
 
-Uses [cargo-make](https://github.com/sagiegurari/cargo-make) (`cargo install cargo-make`). The legacy `Makefile` is kept for `make` compatibility but `Makefile.toml` is the source of truth.
+Uses [cargo-make](https://github.com/sagiegurari/cargo-make) as the build orchestrator. All tasks are defined in `Makefile.toml` with proper dependency graphs, conditions, and descriptions. A legacy `Makefile` is kept for basic `make` compatibility.
+
+**Install:** `cargo install cargo-make`
+
+### Common Tasks
 
 ```bash
-cargo make build              # Debug build
-cargo make release            # Optimized release build (LTO enabled)
-cargo make minimal            # Minimal profile (panic=abort, opt-level=z)
-cargo make lint               # Clippy with --all-features AND --no-default-features
-cargo make fmt                # cargo fmt --all
-cargo make check              # lint + fmt (dependency graph: lint → fmt)
-cargo make test               # All tests (unit + integration)
-cargo make cov                # Code coverage via cargo llvm-cov
-cargo make doc                # Generate docs for lazydns package
-cargo make webui              # Build WebUI assets (skips if webui/dist exists)
-cargo make --list-all-steps   # List all available tasks
+cargo make build                # Debug build
+cargo make release              # Optimized release build (LTO enabled)
+cargo make minimal              # Size-optimized build (panic=abort, opt-level=z)
+cargo make check                # lint + fmt (runs both as dependencies)
+cargo make test                 # All tests: unit (all-features + no-default-features) + integration
+cargo make cov                  # Code coverage via cargo llvm-cov
+cargo make doc                  # Generate rustdoc
+cargo make --list-all-steps     # List all available tasks with descriptions
+```
+
+### WebUI
+
+```bash
+cargo make webui                # Build Svelte frontend (skips if webui/dist/ exists)
+cargo make webui-clean          # Remove webui/dist/ and node_modules/
+```
+
+The `web-embed` feature uses `rust-embed` to compile `webui/dist/` into the binary. `build.rs` only warns about missing `webui/dist` when `web-embed` is enabled. Web UI is configured via a top-level `web:` section in config YAML (not a plugin):
+
+```yaml
+web:
+  enabled: true
+  listen: "0.0.0.0:8002"
+```
+
+### Cross-Compilation & RouterOS
+
+```bash
+cargo make cross-arm64          # aarch64-unknown-linux-musl (depends on webui)
+cargo make cross-amd64          # x86_64-unknown-linux-musl (depends on webui)
+cargo make routeros             # Both RouterOS images (depends on cross-*)
+cargo make routeros-arm64       # RB5009 image only
+cargo make routeros-amd64       # CHR image only
+```
+
+### Docker Integration Tests
+
+```bash
+cargo make test-docker          # Build binary → compose up → run tests → cleanup
+```
+
+Three containers on isolated network: CoreDNS upstream (static zone), lazydns (SUT), Alpine test runner (dig assertions). 14 test cases.
+
+### Task Dependency Graph
+
+```
+webui → cross-arm64 → routeros-arm64 ─┐
+                                       ├→ routeros
+webui → cross-amd64 → routeros-amd64 ─┘
+
+lint ─┐
+      ├→ check
+fmt  ─┘
+
+test-unit ────────┐
+                  ├→ test
+test-integration ─┘
+
+test-docker-build → test-docker-run → test-docker-cleanup
+```
+
+### Legacy Make Targets
+
+The `Makefile` wraps `scripts/cross_build.sh` for platforms not covered by cargo-make:
+
+```bash
+make build-for PLATFORM=linux/arm/v7 EXTRA='--features full'
+make build-all          # linux/amd64 + linux/arm/v7 + linux/arm64
+make local              # Build + Docker image via Dockerfile.local.scratch
 ```
 
 ## Testing
@@ -29,15 +91,10 @@ cargo make --list-all-steps   # List all available tasks
 Unit tests run with both `--all-features` and `--no-default-features`. Integration tests require `--test-threads=1`:
 
 ```bash
-cargo test --all-features --lib --bins
-cargo test --no-default-features --lib --bins
-cargo test --test integration_cache -- --test-threads=1
-cargo test --test integration_ratelimit -- --test-threads=1
-cargo test --test integration_tls_doh_dot -- --test-threads=1
-cargo test --test integration_doq -- --test-threads=1
-cargo test --test integration_ipset_nftset -- --test-threads=1
-cargo test --test integration_save_hook -- --test-threads=1
-cargo test --test integration_test -- --test-threads=1
+cargo make test-unit            # Both feature sets
+cargo make test-integration     # All integration_* tests sequentially
+cargo make test                 # Both of the above
+cargo make test-docker          # Docker E2E tests (requires Docker)
 ```
 
 ## Feature Flags
@@ -107,46 +164,3 @@ Plugins are registered via proc macros from `lazydns-macros` and built from YAML
 - **Wire format**: SRV, CAA, A, AAAA, CNAME, MX, NS, PTR, TXT, SOA are fully supported in `dns/wire.rs`. Other record types are logged at trace level and skipped. To add a new record type, add conversion arms in both `convert_hickory_record` and `convert_to_hickory_record`
 - **Cache keys**: Include the DNSSEC DO bit from the OPT pseudo-record — format is `{qname}:{qtype}:{qclass}:{do_bit}`
 - **Config includes**: Circular `!include` directives are detected via canonicalized path tracking
-
-## Web UI
-
-The web UI is a Svelte app in `webui/`. Build it before compiling with `web-embed`:
-
-```bash
-cd webui && npm ci && npm run build   # outputs to webui/dist/
-```
-
-The `web-embed` feature uses `rust-embed` to compile `webui/dist/` into the binary. The `build.rs` script only warns about missing `webui/dist` when `web-embed` is enabled.
-
-Web UI is configured via a top-level `web:` section in config YAML (not a plugin):
-
-```yaml
-web:
-  enabled: true
-  listen: "0.0.0.0:8002"
-```
-
-## Cross-Compilation
-
-```bash
-make build-for PLATFORM=linux/amd64
-make build-for PLATFORM=linux/arm64
-make build-for PLATFORM=linux/arm/v7
-make local PLATFORM=linux/arm/v7  # Build + Docker image
-```
-
-## RouterOS Container Images
-
-```bash
-cargo make routeros           # both arm64 + amd64 (all features + embedded web UI)
-cargo make routeros-arm64     # RB5009
-cargo make routeros-amd64     # CHR
-```
-
-See `routeros/README.md` for deployment guide.
-
-## Docker Integration Tests
-
-```bash
-cargo make test-docker   # 3-container test: CoreDNS upstream + lazydns + dig test runner
-```
