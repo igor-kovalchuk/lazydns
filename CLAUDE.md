@@ -104,6 +104,24 @@ Plugins are registered via proc macros from `lazydns-macros` and built from YAML
 - **Cache keys**: Include the DNSSEC DO bit from the OPT pseudo-record — format is `{qname}:{qtype}:{qclass}:{do_bit}`
 - **Config includes**: Circular `!include` directives are detected via canonicalized path tracking
 
+## Web UI
+
+The web UI is a Svelte app in `webui/`. Build it before compiling with `web-embed`:
+
+```bash
+cd webui && npm ci && npm run build   # outputs to webui/dist/
+```
+
+The `web-embed` feature uses `rust-embed` to compile `webui/dist/` into the binary. The `build.rs` script only warns about missing `webui/dist` when `web-embed` is enabled.
+
+Web UI is configured via a top-level `web:` section in config YAML (not a plugin):
+
+```yaml
+web:
+  enabled: true
+  listen: "0.0.0.0:8002"
+```
+
 ## Cross-Compilation
 
 ```bash
@@ -111,4 +129,19 @@ make build-for PLATFORM=linux/amd64
 make build-for PLATFORM=linux/arm64
 make build-for PLATFORM=linux/arm/v7
 make local PLATFORM=linux/arm/v7  # Build + Docker image
+```
+
+## RouterOS Container Images
+
+```bash
+make routeros-minimal   # arm64 for RB5009 (binary-only distroless image)
+make routeros-full      # x86_64 for CHR (all features + embedded web UI)
+```
+
+See `routeros/README.md` for deployment guide.
+
+## Docker Integration Tests
+
+```bash
+make test-docker   # 3-container test: CoreDNS upstream + lazydns + dig test runner
 ```

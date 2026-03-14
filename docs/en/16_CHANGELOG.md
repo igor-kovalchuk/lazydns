@@ -27,6 +27,16 @@ This file contains high-level release notes and migration guidance.
 - fix(wire): add SRV and CAA record type support in wire format conversion
 - fix(tcp,dot,doq): add minimum DNS message length validation (12 bytes) across all transports
 
+**Deployment**
+
+- feat(routeros): add distroless container images for MikroTik RouterOS v7 (CHR x86_64, RB5009 arm64)
+- feat(routeros): RouterOS setup script with veth, bridge, NAT, DNS redirect, and container creation
+- feat(build): auto-build WebUI assets when web-embed feature is enabled
+
+**Testing**
+
+- test: add Docker-based integration test suite with CoreDNS upstream (14 test cases)
+
 **Bug Fixes**
 
 - fix(cache): guard against division by zero when original_ttl is 0 in lazy refresh threshold calculation
