@@ -134,8 +134,9 @@ make local PLATFORM=linux/arm/v7  # Build + Docker image
 ## RouterOS Container Images
 
 ```bash
-make routeros-minimal   # arm64 for RB5009 (binary-only distroless image)
-make routeros-full      # x86_64 for CHR (all features + embedded web UI)
+make routeros           # both arm64 + amd64 (all features + embedded web UI)
+make routeros-arm64     # RB5009
+make routeros-amd64     # CHR
 ```
 
 See `routeros/README.md` for deployment guide.

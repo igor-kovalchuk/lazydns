@@ -23,9 +23,7 @@ Build and package lazydns as a minimal OCI container image for MikroTik RouterOS
 
 ### Binary Requirements
 - Must be statically linked (musl) — scratch base image, no libc dependency
-- Two feature profiles:
-  - **Minimal** (RB5009): `--no-default-features --features "log,cron,dot"` — core DNS forwarding + cache + DoT upstream + cron for scheduled updates
-  - **Full** (CHR): `--features full` — all features including web UI, metrics, admin API
+- Single full-featured profile for both platforms (`--all-features`) — web UI overhead is only +2MB binary / +0.7MB RAM, negligible on RB5009's 1GB
 
 ## Build Tooling
 

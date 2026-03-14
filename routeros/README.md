@@ -6,10 +6,12 @@ Images are truly distroless — they contain only the statically-linked lazydns 
 
 ## Supported Platforms
 
-| Device | Architecture | Image | Features |
-|--------|-------------|-------|----------|
-| RB5009UPr+S+IN | arm64 (aarch64) | `lazydns-routeros-arm64.tar` | Minimal: DNS forwarding, cache, DoT upstream, cron |
-| CHR (Cloud Hosted Router) | x86_64 | `lazydns-routeros-amd64.tar` | Full: all features including web UI, metrics, admin API |
+| Device | Architecture | Image |
+|--------|-------------|-------|
+| RB5009UPr+S+IN | arm64 (aarch64) | `lazydns-routeros-arm64.tar` |
+| CHR (Cloud Hosted Router) | x86_64 | `lazydns-routeros-amd64.tar` |
+
+Both images include all features: DNS forwarding, cache, DoT/DoH/DoQ, embedded web UI, metrics, admin API, cron. Runtime overhead of the web UI is ~0.7 MB RAM — negligible on RB5009's 1 GB.
 
 ## Prerequisites
 
@@ -26,14 +28,12 @@ Images are truly distroless — they contain only the statically-linked lazydns 
 ## Building
 
 ```bash
-# Build arm64 image for RB5009 (minimal features, ~5-8MB)
-make routeros-minimal
+# Build both architectures
+make routeros
 
-# Build x86_64 image for CHR (full features, ~10-15MB)
-make routeros-full
-
-# Build both
-make routeros-all
+# Or build a single architecture
+make routeros-arm64    # RB5009
+make routeros-amd64    # CHR
 ```
 
 Output files appear in `routeros/`:

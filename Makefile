@@ -87,16 +87,16 @@ local: build-for
 test-docker:
 	bash tests/docker/run.sh
 
-# RouterOS container images (melange + apko)
-.PHONY: routeros-minimal routeros-full routeros-all
-routeros-minimal:
-	bash routeros/build.sh minimal
-
-routeros-full:
-	bash routeros/build.sh full
-
-routeros-all:
+# RouterOS container images (distroless, all features + embedded WebUI)
+.PHONY: routeros routeros-arm64 routeros-amd64
+routeros:
 	bash routeros/build.sh all
+
+routeros-arm64:
+	bash routeros/build.sh arm64
+
+routeros-amd64:
+	bash routeros/build.sh amd64
 
 # Generate man pages from markdown sources using pandoc
 .PHONY: man

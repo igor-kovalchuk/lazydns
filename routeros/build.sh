@@ -2,26 +2,25 @@
 #
 # Build lazydns distroless OCI images for MikroTik RouterOS containers.
 #
-# Cross-compiles a static musl binary, packages it in a scratch image,
-# and exports as a single-platform .tar for RouterOS upload.
+# Cross-compiles a static musl binary with all features (including embedded
+# web UI), packages it in a scratch image, and exports as a single-platform
+# .tar for RouterOS upload.
 #
 # Prerequisites:
 #   - cross: cargo install cross  (requires Docker)
+#   - node/npm: for building the WebUI assets
 #   - Docker daemon running
 #
 # Usage:
-#   ./routeros/build.sh minimal   # arm64 image for RB5009
-#   ./routeros/build.sh full      # x86_64 image for CHR
-#   ./routeros/build.sh all       # both images
+#   ./routeros/build.sh arm64    # RB5009 and other arm64 devices
+#   ./routeros/build.sh amd64    # CHR and other x86_64 devices
+#   ./routeros/build.sh all      # both architectures (default)
 #
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-
-MINIMAL_FEATURES="--no-default-features --features log,cron,dot"
-FULL_FEATURES="--all-features"
-PROFILE="${1:-all}"
+ARCH="${1:-all}"
 
 # Detect Docker socket (macOS Docker Desktop)
 if [ -S "$HOME/.docker/run/docker.sock" ]; then
@@ -29,28 +28,24 @@ if [ -S "$HOME/.docker/run/docker.sock" ]; then
 fi
 
 build_webui() {
-    if [ -f "$PROJECT_DIR/webui/package.json" ]; then
-        echo "    Building WebUI..."
-        (cd "$PROJECT_DIR/webui" && npm ci --silent && npm run build)
+    if [ -d "$PROJECT_DIR/webui/dist" ]; then
+        echo "    WebUI already built, skipping (rm webui/dist to force rebuild)"
+        return
     fi
+    echo "    Building WebUI..."
+    (cd "$PROJECT_DIR/webui" && npm ci --silent && npm run build)
 }
 
 build_image() {
     local target="$1"
-    local features="$2"
-    local output_tar="$3"
-    local tag="$4"
+    local output_tar="$2"
+    local tag="$3"
 
-    echo "==> Building lazydns for $target"
+    echo "==> Building lazydns ($tag) for $target"
 
-    # Build WebUI assets if full features requested
-    if echo "$features" | grep -q "all-features\|web-embed"; then
-        build_webui
-    fi
-
-    # Cross-compile static binary
+    # Cross-compile static binary with all features
     echo "    [1/3] Cross-compiling..."
-    cross build --target "$target" --profile minimal $features
+    cross build --target "$target" --profile minimal --all-features
 
     # Copy binary next to Dockerfile
     cp "$PROJECT_DIR/target/$target/minimal/lazydns" "$SCRIPT_DIR/lazydns"
@@ -73,15 +68,17 @@ build_image() {
 echo "lazydns RouterOS image builder"
 echo ""
 
-if [[ "$PROFILE" == "minimal" || "$PROFILE" == "all" ]]; then
-    build_image "aarch64-unknown-linux-musl" "$MINIMAL_FEATURES" \
-        "lazydns-routeros-arm64.tar" "arm64"
+# Build WebUI assets once (shared by both architectures)
+build_webui
+echo ""
+
+if [[ "$ARCH" == "arm64" || "$ARCH" == "all" ]]; then
+    build_image "aarch64-unknown-linux-musl" "lazydns-routeros-arm64.tar" "arm64"
     echo ""
 fi
 
-if [[ "$PROFILE" == "full" || "$PROFILE" == "all" ]]; then
-    build_image "x86_64-unknown-linux-musl" "$FULL_FEATURES" \
-        "lazydns-routeros-amd64.tar" "amd64"
+if [[ "$ARCH" == "amd64" || "$ARCH" == "all" ]]; then
+    build_image "x86_64-unknown-linux-musl" "lazydns-routeros-amd64.tar" "amd64"
     echo ""
 fi
 

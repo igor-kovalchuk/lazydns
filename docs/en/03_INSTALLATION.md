@@ -85,8 +85,8 @@ Run lazydns as a container on MikroTik RouterOS v7.22+ (CHR on x86_64, RB5009 on
 
 ```bash
 # Build the image (on your workstation)
-make routeros-minimal   # arm64 for RB5009
-make routeros-full      # x86_64 for CHR
+make routeros-arm64     # arm64 for RB5009
+make routeros-amd64     # x86_64 for CHR
 
 # Upload to router
 scp routeros/lazydns-routeros-arm64.tar admin@192.168.88.1:/disk1/
