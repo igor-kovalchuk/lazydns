@@ -138,5 +138,14 @@ Test cases against real RouterOS:
 - IPv6: add and list IPv6 routes
 - Error handling: duplicate route, invalid gateway, non-existent ID
 
-CHR boot time: ~45s (QEMU). Total test target: < 120s including boot.
+### Performance Tests (10K routes)
+- Add 10,000 routes in batches with concurrency=16
+- List and parse all 10K routes
+- Filter 10K routes by comment pattern
+- Reconcile 10K desired vs 10K actual (no-op sync)
+- Reconcile 1% delta (100 changes out of 10K)
+- Batch delete all 10K routes
+- Report timings, warn (not fail) if targets exceeded
+
+CHR boot time: ~45s (QEMU). Functional tests: < 120s. With perf tests: < 300s.
 Separate from `cargo make test` — runs only when `ros` module changes or explicitly invoked.

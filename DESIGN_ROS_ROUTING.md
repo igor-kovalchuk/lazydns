@@ -639,6 +639,7 @@ CHR takes 30-60 seconds to boot. The test runner must:
 
 #### Test Cases (against real RouterOS)
 
+**Functional (CRUD & sync):**
 ```
 test_ros_connectivity          — GET /rest/system/resource returns 200
 test_ros_list_routes           — GET /rest/ip/route returns array
@@ -658,6 +659,34 @@ test_ros_sync_update_gateway   — reconcile changed gateway → updated
 test_ros_sync_idempotent       — reconcile same state twice → no changes
 test_ros_ipv6_route            — PUT /rest/ipv6/route with IPv6 prefix
 ```
+
+**Performance (10K routes):**
+```
+test_ros_perf_add_10k          — add 10,000 routes in batches, measure wall time
+test_ros_perf_list_10k         — list all 10K routes, measure response time + parse time
+test_ros_perf_filter_10k       — filter 10K routes by comment prefix, measure time
+test_ros_perf_sync_10k_noop    — reconcile 10K desired = 10K actual → 0 changes, measure time
+test_ros_perf_sync_10k_delta   — change 100 of 10K routes, reconcile, measure diff+apply time
+test_ros_perf_remove_10k       — batch delete all 10K routes, measure wall time
+```
+
+The performance tests use 10,000 routes in the `10.0.0.0/8` space with unique /32 destinations
+(10.0.0.1 through 10.0.39.16), all tagged `lazydns:perf-test:<index>`.
+
+**Performance targets (CHR QEMU, concurrency=16):**
+
+| Operation | 10K routes | Target |
+|-----------|-----------|--------|
+| Batch add | 10,000 PUTs | < 60s |
+| Full list + parse | 1 GET, ~2MB JSON | < 5s |
+| Filter by comment | 1 GET + client parse | < 5s |
+| Sync (no-op) | list + reconcile | < 10s |
+| Sync (1% delta) | list + reconcile + 100 ops | < 15s |
+| Batch remove | 10,000 DELETEs | < 60s |
+
+These targets assume QEMU without KVM. With KVM (CI), expect 2-3x faster.
+Tests report actual timings and warn (not fail) if targets are exceeded —
+router CPU/QEMU overhead varies across environments.
 
 #### cargo-make Integration
 
@@ -689,8 +718,11 @@ script = "docker compose -f tests/docker/ros-integration/docker-compose.yml down
 
 - CHR boot: ~45 seconds (QEMU without KVM on macOS). In Linux CI with KVM: ~15 seconds.
 - REST API latency: ~5-20ms per request over local Docker network.
-- Batch of 100 routes: ~2-5 seconds with concurrency=8.
-- Total test suite target: < 120 seconds including boot.
+- Batch of 100 routes: ~2-5 seconds with concurrency=16.
+- Batch of 10K routes: ~60 seconds with concurrency=16 (QEMU, no KVM).
+- Total functional test suite: < 120 seconds including boot.
+- Total with performance tests: < 300 seconds including boot.
+- Performance tests report timings but use warn-not-fail thresholds (env-dependent).
 
 #### CI Gating
 
