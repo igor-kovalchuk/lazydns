@@ -1,0 +1,43 @@
+# lazydns + RouterOS CHR demo
+#
+# Access:
+#   RouterOS WebFig:  http://localhost:8080  (admin / no password)
+#   lazydns WebUI:    http://localhost:8002
+#   DNS queries:      dig @localhost -p 15353 example.com
+#
+# Usage:
+#   cargo make demo           # build + start
+#   cargo make demo-down      # stop
+
+services:
+  routeros:
+    build:
+      context: ../ros-integration/chr
+    ports:
+      - "8080:80"       # RouterOS WebFig
+      - "8443:443"      # RouterOS HTTPS
+      - "2222:22"       # RouterOS SSH
+    networks:
+      demo:
+        ipv4_address: 172.22.0.10
+
+  lazydns:
+    build:
+      context: .
+      dockerfile: Dockerfile.lazydns
+    ports:
+      - "15353:53/udp"  # DNS (UDP)
+      - "15353:53/tcp"  # DNS (TCP)
+      - "8002:8002"     # lazydns WebUI
+    networks:
+      demo:
+        ipv4_address: 172.22.0.20
+    depends_on:
+      - routeros
+
+networks:
+  demo:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.22.0.0/24

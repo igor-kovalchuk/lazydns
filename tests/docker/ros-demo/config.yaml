@@ -1,0 +1,86 @@
+# lazydns demo config — runs alongside RouterOS CHR
+# WebUI at :8002, DNS on :53
+
+web:
+  enabled: true
+  listen: "0.0.0.0:8002"
+  event_bus_capacity: 1024
+  metrics:
+    window_secs: 300
+    top_n: 10
+  sse:
+    keepalive_secs: 30
+  websocket:
+    max_connections: 50
+  cors:
+    allowed_origins: []
+  alerts:
+    enabled: true
+    dedup_window_secs: 60
+    max_alerts: 100
+
+plugins:
+  # Cache
+  - tag: cache
+    type: cache
+    args:
+      size: 512
+      enable_lazycache: true
+      lazycache_threshold: 0.05
+      negative_cache: true
+      negative_ttl: 60
+
+  # Audit for WebUI real-time feed
+  - tag: audit
+    type: audit
+    args:
+      enabled: true
+      log_to_file: false
+      query_log:
+        path: /tmp/queries.log
+        format: json
+        exclude_dns_sd: true
+      security_events:
+        enabled: true
+        path: /tmp/security.log
+
+  # Forward to public DNS
+  - tag: upstream
+    type: forward
+    args:
+      concurrent: 2
+      upstreams:
+        - addr: udp://8.8.8.8
+        - addr: udp://1.1.1.1
+      health_checks: true
+
+  # Blackhole for ad blocking demo
+  - tag: blackhole
+    type: blackhole
+
+  # Main sequence
+  - tag: main
+    type: sequence
+    args:
+      - exec: $cache
+      - matches: has_resp
+        exec: accept
+      - exec: $upstream
+      - exec: accept
+
+  # DNS servers
+  - tag: udp
+    type: udp_server
+    args:
+      entry: main
+      listen: ":53"
+
+  - tag: tcp
+    type: tcp_server
+    args:
+      entry: main
+      listen: ":53"
+
+log:
+  level: info
+  console: true

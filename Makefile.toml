@@ -239,6 +239,51 @@ echo "Stop with: cargo make test-ros-down"
 description = "Stop RouterOS CHR"
 script = "docker compose -f tests/docker/ros-integration/docker-compose.yml down -v"
 
+# ── Demo: lazydns + RouterOS CHR ─────────────────────────────────────
+
+[tasks.demo-build]
+description = "Build lazydns binary for demo (with WebUI)"
+script = '''
+ARCH=$(uname -m)
+case "$ARCH" in
+    x86_64)        TARGET="x86_64-unknown-linux-musl" ;;
+    aarch64|arm64) TARGET="aarch64-unknown-linux-musl" ;;
+    *)             echo "Unsupported: $ARCH"; exit 1 ;;
+esac
+cross build --target "$TARGET" --profile minimal --features web-embed,audit
+cp "target/$TARGET/minimal/lazydns" tests/docker/ros-demo/lazydns
+echo "Built lazydns for $TARGET ($(du -h tests/docker/ros-demo/lazydns | cut -f1))"
+'''
+dependencies = ["webui"]
+
+[tasks.demo]
+description = "Start lazydns + RouterOS CHR demo"
+dependencies = ["demo-build"]
+script = '''
+docker compose -f tests/docker/ros-demo/docker-compose.yml up --build -d
+echo ""
+echo "============================================"
+echo "  lazydns + RouterOS Demo"
+echo "============================================"
+echo ""
+echo "  RouterOS WebFig:  http://localhost:8080"
+echo "  lazydns WebUI:    http://localhost:8002"
+echo "  DNS queries:      dig @localhost -p 15353 example.com"
+echo ""
+echo "  RouterOS SSH:     ssh -p 2222 admin@localhost"
+echo "  (admin / no password)"
+echo ""
+echo "  Stop with: cargo make demo-down"
+echo ""
+'''
+
+[tasks.demo-down]
+description = "Stop demo"
+script = '''
+docker compose -f tests/docker/ros-demo/docker-compose.yml down -v
+rm -f tests/docker/ros-demo/lazydns
+'''
+
 # ── Legacy Cross-Build (wraps scripts/cross_build.sh) ────────────────
 
 [tasks.build-for]
