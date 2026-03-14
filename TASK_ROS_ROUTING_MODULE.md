@@ -1,0 +1,117 @@
+# Task: RouterOS v7 Routing Provisioning Module
+
+## Objective
+
+Design and implement a Rust module for provisioning MikroTik RouterOS v7 routing tables and routes via the RouterOS REST API. This module will serve as the foundation for a future lazydns plugin that provisions routers based on DNS responses and policy rules.
+
+## Scope
+
+**In scope:**
+- RouterOS REST API client with authentication and connection pooling
+- CRUD operations on static routes (`/ip/route`, `/ipv6/route`)
+- CRUD operations on routing tables (`/routing/table`)
+- Batch operations: apply multiple route changes atomically (add/update/remove in one call)
+- Query routes by CIDR prefix, routing table, gateway, comment pattern
+- Type-safe route representation with algebraic types (sum types for gateways, route operations)
+- Designed for performance: concurrent requests, connection reuse, minimal allocations
+
+**Out of scope (future work):**
+- Address lists (`/ip/firewall/address-list`) — existing `ros_addrlist` plugin handles this
+- DNS-to-route policy engine (will be a separate lazydns plugin consuming this module)
+- Firewall rules, NAT, or other RouterOS resources
+- RouterOS API-over-socket (port 8728) — REST only
+
+## RouterOS REST API
+
+RouterOS v7 exposes a REST API at `https://<router>/rest/`:
+- **Auth**: HTTP Basic or API token
+- **Endpoints**: mirror CLI paths — `/rest/ip/route`, `/rest/ipv6/route`, `/rest/routing/table`
+- **Methods**: GET (list/print), PUT (add), PATCH (set/update by `.id`), DELETE (remove by `.id`)
+- **Body**: JSON
+- **Filtering**: query parameters (e.g., `?.proplist=dst-address,gateway`, `?dst-address=10.0.0.0/8`)
+- **Responses**: JSON arrays (GET) or objects (PUT/PATCH), `.id` field identifies each resource
+
+## Design Requirements
+
+### Types
+
+```
+Route
+├── dst_address: IpNet          (destination prefix, IPv4 or IPv6)
+├── gateway: Gateway            (sum type: IP address | interface | blackhole | unreachable)
+├── routing_table: Option<str>  (default: "main")
+├── distance: Option<u8>        (administrative distance)
+├── scope: Option<u8>
+├── comment: Option<str>        (used for tagging lazydns-managed routes)
+├── disabled: bool
+└── id: Option<RouteId>         (RouterOS internal `.id`, present for existing routes)
+
+Gateway = Address(IpAddr) | Interface(String) | Blackhole | Unreachable
+
+RouteOp = Add(Route) | Update(RouteId, RouteUpdate) | Remove(RouteId)
+
+RouteBatch = Vec<RouteOp>
+
+RouteFilter
+├── dst_prefix: Option<IpNet>   (match by prefix/supernet)
+├── table: Option<str>
+├── gateway: Option<str>
+├── comment_pattern: Option<str> (e.g., "lazydns:*")
+└── disabled: Option<bool>
+```
+
+### Traits
+
+```rust
+#[async_trait]
+trait RouteManager {
+    async fn list(&self, filter: &RouteFilter) -> Result<Vec<Route>>;
+    async fn get(&self, id: &RouteId) -> Result<Route>;
+    async fn add(&self, route: &Route) -> Result<RouteId>;
+    async fn update(&self, id: &RouteId, patch: &RouteUpdate) -> Result<()>;
+    async fn remove(&self, id: &RouteId) -> Result<()>;
+    async fn apply(&self, batch: RouteBatch) -> Result<BatchResult>;
+}
+
+#[async_trait]
+trait TableManager {
+    async fn list_tables(&self) -> Result<Vec<RoutingTable>>;
+    async fn add_table(&self, table: &RoutingTable) -> Result<()>;
+    async fn remove_table(&self, name: &str) -> Result<()>;
+}
+```
+
+### Performance
+
+- `reqwest::Client` with connection pooling (reuse TCP/TLS connections to router)
+- Batch operations execute route adds/removes concurrently via `futures::join_all`
+- Minimize serde allocations: use `#[serde(skip_serializing_if = "Option::is_none")]`
+- Response streaming for large route tables (RouterOS can have thousands of routes)
+- Rate limiting to avoid overwhelming router CPU
+
+### Error Handling
+
+- RouterOS returns HTTP 400 with JSON error body for invalid requests
+- Map RouterOS-specific errors to typed enum variants
+- Batch operations return per-operation results (partial success possible)
+
+## Module Location
+
+`src/ros/` as a new top-level module (not inside plugins — this is infrastructure):
+```
+src/ros/
+├── mod.rs          # Module root, re-exports
+├── client.rs       # REST API client (auth, HTTP, connection pool)
+├── types.rs        # Route, Gateway, RoutingTable, RouteOp, etc.
+├── route.rs        # RouteManager implementation
+├── table.rs        # TableManager implementation
+├── error.rs        # ROS-specific error types
+└── filter.rs       # RouteFilter, CIDR matching logic
+```
+
+## Verification
+
+- Unit tests with mock HTTP responses (RouterOS JSON format)
+- Integration test against a real RouterOS instance (gated behind feature flag or env var)
+- Test batch operations with 100+ routes
+- Test CIDR filter matching
