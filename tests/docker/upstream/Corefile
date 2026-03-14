@@ -1,0 +1,11 @@
+test.lazydns:1053 {
+    file /etc/coredns/db.test.lazydns
+    log
+    errors
+}
+
+.:1053 {
+    chaos CoreDNS-test
+    log
+    errors
+}

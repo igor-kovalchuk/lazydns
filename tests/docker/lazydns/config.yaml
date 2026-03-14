@@ -1,0 +1,39 @@
+# lazydns test configuration
+# Forwards to CoreDNS upstream on the Docker test network
+
+log:
+  level: debug
+  format: text
+
+plugins:
+  - tag: cache
+    type: cache
+    args:
+      size: 256
+      enable_lazycache: false
+
+  - tag: forward
+    type: forward
+    args:
+      concurrent: 1
+      upstreams:
+        - addr: "172.20.0.10:1053"
+
+  - tag: main_sequence
+    type: sequence
+    args:
+      - exec: $cache
+      - exec: $forward
+      - exec: accept
+
+  - tag: udp_server
+    type: udp_server
+    args:
+      entry: main_sequence
+      listen: ":53"
+
+  - tag: tcp_server
+    type: tcp_server
+    args:
+      entry: main_sequence
+      listen: ":53"

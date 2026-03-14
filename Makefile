@@ -82,6 +82,11 @@ local: build-for
 	docker buildx build --platform $(PLATFORM) -f docker/Dockerfile.local.scratch -t lazywalker/lazydns:local .; \
 	docker save lazywalker/lazydns:local > lazydns.tar
 
+# Docker integration tests (CoreDNS upstream + lazydns + dig test runner)
+.PHONY: test-docker
+test-docker:
+	bash tests/docker/run.sh
+
 # RouterOS container images (melange + apko)
 .PHONY: routeros-minimal routeros-full routeros-all
 routeros-minimal:
